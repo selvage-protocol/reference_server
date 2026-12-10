@@ -125,7 +125,7 @@ fn the_workspace_bounds_are_the_published_ones() {
     let published = published().unwrap_or_else(|error| panic!("{error}"));
     let config = ServerConfig::default();
 
-    let owned: [(&str, u64); 24] = [
+    let owned: [(&str, u64); 26] = [
         ("hello_timeout", config.hello_timeout.as_secs()),
         ("http_head_timeout", config.head_timeout.as_secs()),
         ("ws_ping_interval", config.ping_interval.as_secs()),
@@ -158,6 +158,8 @@ fn the_workspace_bounds_are_the_published_ones() {
         ("ws_ping_unanswered_intervals", u64::from(MAX_MISSED_PINGS)),
         ("inbound_frame", in_mib(MAX_FRAME_BYTES)),
         ("inbound_message", in_mib(MAX_FRAME_BYTES)),
+        ("frame_budget", selvage_client::peer::FRAME_BUDGET),
+        ("absence_charge", host::ABSENCE_CHARGE),
     ];
 
     let mut missing = Vec::new();

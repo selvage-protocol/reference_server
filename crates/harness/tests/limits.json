@@ -24,6 +24,8 @@
     {"name": "nesting_depth", "value": 127, "unit": "objects and arrays", "section": "CANONICAL.md §2.9"},
     {"name": "listing_path_bytes", "value": 4096, "unit": "bytes", "section": "PROTOCOL.md §13.3"},
     {"name": "listing_paths", "value": 100000, "unit": "paths", "section": "PROTOCOL.md §13.3"},
-    {"name": "listing_path_bytes_total", "value": 4, "unit": "MiB", "section": "PROTOCOL.md §13.3"}
+    {"name": "listing_path_bytes_total", "value": 4, "unit": "MiB", "section": "PROTOCOL.md §13.3"},
+    {"name": "frame_budget", "value": 2147483648, "unit": "frames", "section": "CANONICAL.md §6.1"},
+    {"name": "absence_charge", "value": 2097152, "unit": "frames", "section": "CANONICAL.md §6.1"}
   ]
 }
