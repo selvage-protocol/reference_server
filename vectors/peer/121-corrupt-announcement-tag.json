@@ -1,0 +1,45 @@
+{
+  "id": "121",
+  "title": "An announcement with one bit flipped in its GCM tag is refused `bad_aead`",
+  "spec": "CANONICAL.md#61-sealed-frames",
+  "notes": "The `bad_aead` reason, asserted for the first time: every other tamper in the corpus is caught by the signature first, because the signature input covers the ciphertext. An announcement is read the other way round, and a flipped tag byte (the last byte before the 64-byte signature) refuses `bad_aead` there. The same counter then arrives untampered and is applied, because a frame a receiver refuses never moves a mark.",
+  "layer": "peer",
+  "kind": "frame",
+  "fixture": "fixture/keys.json",
+  "catches": null,
+  "selvage": "selvage/2",
+  "canonical": "SJ-C/1",
+  "steps": [
+    {
+      "op": "seal",
+      "frame": "announcement",
+      "recipe": {
+        "sign": "mallory-1",
+        "kind": 4,
+        "counter": 1,
+        "nonce": "041e2f3a4b5c6d7e8f90a1b2",
+        "payload": {
+          "key": "et_S4WN-qVzP4ojjcKpj0fKYMRj2_ehaW2cu7uA9FMA"
+        }
+      },
+      "hex": "b2 13 5c 91 aa fa 67 ce 04 00 01 04 1e 2f 3a 4b 5c 6d 7e 8f 90 a1 b2 45 3b 09 08 13 cb c2 fc ca bd f8 b1 34 7f 04 3d f9 41 b4 8c 97 3a c4 3e f7 b2 27 bd 63 b3 db 11 ab e1 71 73 b9 fc 3f 21 f0 60 fd 2a a2 f9 67 d0 89 35 5a cf 30 3c 0a d0 78 ca 8a e8 94 72 e6 83 29 1d bf 59 78 c1 d0 29 6f b2 28 aa 6e 69 c8 a9 05 6c 0d 57 85 f8 3c d6 48 06 7c 32 5e 58 0a 5a 27 1c d7 91 6f 0d fc 34 14 22 91 80 ca 38 da 5d cc f3 12 d2 f7 bc 50 c7 41 4b d0 d5 89 36 c8 9a 62 79 55 3a c0 03"
+    },
+    {
+      "op": "corrupt",
+      "frame": "announcement",
+      "as": "tampered",
+      "at": 92,
+      "xor": 1,
+      "hex": "b2 13 5c 91 aa fa 67 ce 04 00 01 04 1e 2f 3a 4b 5c 6d 7e 8f 90 a1 b2 45 3b 09 08 13 cb c2 fc ca bd f8 b1 34 7f 04 3d f9 41 b4 8c 97 3a c4 3e f7 b2 27 bd 63 b3 db 11 ab e1 71 73 b9 fc 3f 21 f0 60 fd 2a a2 f9 67 d0 89 35 5a cf 30 3c 0a d0 78 ca 8a e8 94 72 e6 83 29 1d bf 59 78 c0 d0 29 6f b2 28 aa 6e 69 c8 a9 05 6c 0d 57 85 f8 3c d6 48 06 7c 32 5e 58 0a 5a 27 1c d7 91 6f 0d fc 34 14 22 91 80 ca 38 da 5d cc f3 12 d2 f7 bc 50 c7 41 4b d0 d5 89 36 c8 9a 62 79 55 3a c0 03"
+    },
+    {
+      "op": "expectReject",
+      "frame": "tampered",
+      "reason": "bad_aead"
+    },
+    {
+      "op": "expectVerify",
+      "frame": "announcement"
+    }
+  ]
+}
