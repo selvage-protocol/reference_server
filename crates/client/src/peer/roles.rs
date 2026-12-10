@@ -9,10 +9,7 @@ use std::collections::BTreeSet;
 impl PeerSession {
     /// Whether an applied state commits this connection's own session key.
     pub(super) fn commits_ours(&self) -> bool {
-        self.reader
-            .committed
-            .values()
-            .any(|peer| peer.key == self.session.public())
+        self.reader.role_of_key(self.session.public()).is_some()
     }
 
     /// The role the applied state gives this connection's own key (§13.4).
@@ -85,7 +82,7 @@ impl PeerSession {
     pub(super) fn prune_reciprocal(&mut self) {
         let writers: BTreeSet<PublicKey> = self
             .reader
-            .committed
+            .committed_entries()
             .values()
             .filter(|peer| peer.role == "host" || peer.role == "guest")
             .map(|peer| peer.key)
@@ -98,7 +95,7 @@ impl PeerSession {
     /// keys: the one whose key comes first in UTF-16 code-unit order.
     pub(super) fn host_seat(&self) -> Option<&str> {
         self.reader
-            .committed
+            .committed_entries()
             .values()
             .find(|peer| peer.role == "host")
             .map(|peer| peer.peer_id.as_str())
@@ -108,9 +105,7 @@ impl PeerSession {
     /// nothing does (§13.4).
     pub(super) fn spelling(&self, id: KeyId) -> String {
         self.reader
-            .committed
-            .values()
-            .find(|peer| peer.key.id() == id)
+            .entry_by_key_id(id)
             .map_or_else(|| id.hex(), |peer| peer.key.encode())
     }
 }

@@ -84,7 +84,7 @@ impl PeerSession {
     pub(super) fn drop_departed_holds(&mut self) {
         let gone: Vec<KeyId> = self
             .reader
-            .committed
+            .committed_entries()
             .values()
             .filter(|peer| self.departed.contains(&peer.peer_id))
             .map(|peer| peer.key.id())

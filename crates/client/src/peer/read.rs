@@ -195,7 +195,7 @@ impl PeerSession {
     #[must_use]
     pub fn roles_by_seat(&self) -> BTreeMap<String, String> {
         self.reader
-            .committed
+            .committed_entries()
             .values()
             .map(|peer| (peer.peer_id.clone(), peer.role.clone()))
             .collect()
