@@ -10,8 +10,8 @@ use super::report::Outcome;
 use super::report::Published;
 use crate::host::HostReason;
 use crate::nesting::decode_update;
-use crate::sealed::Guard;
 use crate::sealed::Announcement;
+use crate::sealed::Guard;
 use crate::sealed::Payload;
 use crate::sealed::PublicKey;
 use crate::sealed::Verdict;
@@ -57,9 +57,7 @@ impl PeerSession {
         // The session's any-closing mutation removes the byte layer's own ignore, so a
         // census can still observe the closing applied at this layer instead.
         if self.mutating("any-closing") {
-            self.reader
-                .mutations
-                .remove(Guard::OrphanClosing);
+            self.reader.mutations.remove(Guard::OrphanClosing);
         }
         let ended = self.reader.ended;
         let verdict = self.reader.read(frame);
