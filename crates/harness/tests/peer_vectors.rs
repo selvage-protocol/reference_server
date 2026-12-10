@@ -385,6 +385,7 @@ impl Replay {
             Some("corrupt") => self.corrupt(step),
             Some("expectVerify") => self.expect_verify(step),
             Some("expectReject") => self.expect_reject(step),
+            Some("expectIgnore") => self.expect_ignore(step),
             Some("expectPlaintext") => self.expect_plaintext(fixture, step),
             Some("expectListing") => self.expect_listing(step),
             Some("expectHolds") => self.expect_holds(fixture, step),
@@ -443,6 +444,18 @@ impl Replay {
             return Err(format!(
                 "the receiver refused with `{}`, and {want} is claimed",
                 verdict.reason.unwrap_or_default()
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_ignore(&mut self, step: &Value) -> Result<(), String> {
+        let bytes = frame_by_name(&self.frames, step)?.bytes.clone();
+        let verdict = self.reader.read(&bytes);
+        if !verdict.ignored {
+            return Err(format!(
+                "the receiver did not ignore the frame: ok={}, reason={:?}",
+                verdict.ok, verdict.reason
             ));
         }
         Ok(())

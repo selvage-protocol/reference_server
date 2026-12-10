@@ -16,6 +16,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use selvage_client::peer::FRAME_BUDGET;
 use selvage_client::{host, sealed};
 use selvage_protocol as proto;
 use selvage_protocol::close;
@@ -160,7 +161,7 @@ fn the_workspace_bounds_are_the_published_ones() {
         // published bounds are compared against it here rather than against two copies.
         ("inbound_frame", in_mib(MAX_FRAME_BYTES)),
         ("inbound_message", in_mib(MAX_FRAME_BYTES)),
-        ("frame_budget", selvage_client::peer::FRAME_BUDGET),
+        ("frame_budget", FRAME_BUDGET),
         ("absence_charge", host::ABSENCE_CHARGE),
     ];
 

@@ -571,6 +571,10 @@ pub struct Verdict {
     /// one `issued` and this is the second. The reason stays `stale_issued` and this is the
     /// local annotation beside it, which is what the `SHOULD` asks a client to be able to say.
     pub conflict: bool,
+    /// Neither applied nor refused: a closing that arrived before any verified state
+    /// (`CANONICAL.md` §6.1's marks rule). It moves neither mark, so the state below it
+    /// is still applied when it arrives. `ok` stays false: nothing was accepted.
+    pub ignored: bool,
 }
 
 impl Verdict {
@@ -585,6 +589,7 @@ impl Verdict {
             plaintext: Vec::new(),
             payload: None,
             conflict: false,
+            ignored: false,
         }
     }
 }
@@ -811,6 +816,7 @@ impl Reader {
             plaintext,
             payload: Some(Payload::Announcement(announcement)),
             conflict: false,
+            ignored: false,
         }
     }
 
@@ -864,6 +870,28 @@ impl Reader {
             Ok(payload) => payload,
             Err(reason) => return Verdict::refused(reason, Some(envelope)),
         };
+        // A closing that arrives while this receiver holds no verified state is ignored,
+        // neither applied nor refused: `issued` orders states against each other, so with
+        // nothing applied there is nothing to compare it against, and obeying it would move
+        // the issued mark with one relayed frame and lock out the state below it. No mark
+        // moves, and step 9 is not reached for it.
+        if envelope.kind == 2
+            && matches!(payload, Some(Payload::Closing(_)))
+            && self.issued == 0
+        {
+            return Verdict {
+                ok: false,
+                reason: None,
+                sender: Some(key.id()),
+                verified: Some(key),
+                kind: Some(envelope.kind),
+                counter: Some(envelope.counter),
+                plaintext,
+                payload,
+                conflict: false,
+                ignored: true,
+            };
+        }
         // Step 9: a state or a closing is ordered by its own `issued`.
         if let Some(issued) = payload_issued(payload.as_ref())
             && issued <= self.issued
@@ -966,12 +994,25 @@ impl Reader {
                 self.ended = true;
             }
             Some(Payload::Holds(holds)) => {
-                let kept: Vec<String> = holds
-                    .holds
-                    .iter()
-                    .filter(|path| usable_path(path))
-                    .cloned()
-                    .collect();
+                // Cut where the listing walk stops: a hold set past the ceiling would be
+                // rebuilt into the open set after every frame, so one frame would make
+                // every later frame pay for its paths.
+                let mut kept: Vec<String> = Vec::new();
+                let mut bytes: usize = 0;
+                for path in &holds.holds {
+                    if !usable_path(path) {
+                        continue;
+                    }
+                    let size = path.len();
+                    if kept.len() >= crate::host::MAX_LISTING_PATHS
+                        || bytes.saturating_add(size)
+                            > crate::host::MAX_LISTING_BYTES
+                    {
+                        break;
+                    }
+                    kept.push(path.clone());
+                    bytes = bytes.saturating_add(size);
+                }
                 self.holds.insert(sender, kept);
             }
             _ => {}
@@ -986,6 +1027,7 @@ impl Reader {
             plaintext,
             payload,
             conflict: false,
+            ignored: false,
         }
     }
 
