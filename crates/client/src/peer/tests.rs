@@ -1569,6 +1569,52 @@ fn a_page_link_that_repeats_a_join_key_is_refused_by_name() {
     );
 }
 
+use proptest::prelude::*;
+
+// §5.1 as a property over generated invites: any two 32-byte keys and any plain
+// room and token round-trip through `PeerInvite::parse` with the fragment stripped
+// from the socket URL, and naming either join key twice is refused by name.
+proptest! {
+    #[test]
+    fn generated_invites_round_trip_and_repeated_join_keys_are_refused_by_name(
+        room_key_bytes in any::<[u8; 32]>(),
+        host_key_bytes in any::<[u8; 32]>(),
+        room in "[A-Za-z0-9][A-Za-z0-9_-]{0,15}",
+        token in "[A-Za-z0-9][A-Za-z0-9_-]{0,15}",
+        repeated in prop_oneof![Just("room"), Just("token")],
+    ) {
+        let room_key_text = encode_key(&room_key_bytes);
+        let host_key_text = PublicKey(host_key_bytes).encode();
+        let fragment = format!("k={room_key_text}&h={host_key_text}");
+        let address = format!("wss://h/session?room={room}&token={token}");
+        let parsed = PeerInvite::parse(&format!("{address}#{fragment}")).unwrap();
+        prop_assert_eq!(&parsed.room, &room);
+        prop_assert_eq!(&parsed.token, &token);
+        prop_assert_eq!(parsed.room_key, RoomKey(room_key_bytes));
+        prop_assert_eq!(parsed.host_key, PublicKey(host_key_bytes));
+        prop_assert_eq!(&parsed.socket_url, &address);
+        prop_assert!(!parsed.socket_url.contains('#'));
+        prop_assert!(!parsed.socket_url.contains(&room_key_text));
+        prop_assert!(!parsed.socket_url.contains(&host_key_text));
+
+        let repeated_query = if repeated == "room" {
+            format!("room={room}&room={room}-other&token={token}")
+        } else {
+            format!("room={room}&token={token}&token={token}-other")
+        };
+        for repeated_address in [
+            format!("wss://h/session?{repeated_query}"),
+            format!("https://h/?{repeated_query}"),
+        ] {
+            prop_assert_eq!(
+                PeerInvite::parse(&format!("{repeated_address}#{fragment}"))
+                    .unwrap_err(),
+                format!("the invite names `{repeated}` twice"),
+            );
+        }
+    }
+}
+
 // --- §13.6: the bounded reciprocal request, the shared clock and local readiness -----
 
 #[test]
