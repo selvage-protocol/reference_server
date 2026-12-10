@@ -1157,7 +1157,6 @@ mod tests {
             check_text(&actual, &expected, &mut Bindings::default()).is_err()
         );
     }
-
     #[test]
     fn a_vector_not_in_canonical_form_is_refused() {
         // A vector whose bytes are not the form a frame is written in is not readable as a

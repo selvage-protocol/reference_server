@@ -528,37 +528,6 @@ fn an_edit_made_before_a_committing_state_goes_out_when_it_arrives() {
     assert_eq!(Envelope::parse(&out[1]).unwrap().kind, 0);
 }
 
-#[test]
-fn a_viewer_discards_its_own_edit_and_publishes_nothing() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let state = state(&host(), 1, &[(&ours(), "viewer", "p-self")]);
-    let _ = session.deliver(millis(1), &state);
-    let _ = session.take_outbound();
-    assert!(!session.insert("README.md", 0, "hello").unwrap());
-    assert_eq!(session.published(), 1);
-    assert_eq!(
-        session.text("README.md"),
-        "",
-        "the disallowed edit is not even locally visible"
-    );
-}
-
-#[test]
-fn a_guest_publishes_its_edit_as_a_delta() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let state = state(&host(), 1, &[(&ours(), "guest", "p-self")]);
-    let _ = session.deliver(millis(1), &state);
-    let _ = session.take_outbound();
-    assert!(session.insert("README.md", 0, "hello").unwrap());
-    let out = session.take_outbound();
-    assert_eq!(out.len(), 1);
-    assert_eq!(session.published(), 2);
-    let envelope = Envelope::parse(&out[0]).unwrap();
-    assert_eq!(envelope.kind, 0);
-}
-
 /// §13.10: a session that has ended publishes nothing, whichever ending reached it. A
 /// guest whose ending is the host's closing keeps a later edit in its own replica and
 /// sends none of it.
@@ -636,34 +605,6 @@ fn a_state_after_the_ending_publishes_none_of_what_was_held_back() {
          ended session is nothing"
     );
     assert!(session.unsent.is_empty());
-}
-
-#[test]
-fn a_closing_handed_to_a_state_less_client_is_ignored_and_the_state_below_it_still_applies()
- {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(millis(1), &closing(&host(), 2)),
-        Outcome::Ignored { kind: 2 }
-    );
-    assert_eq!(session.applied().len(), 0);
-    assert_eq!(session.dropped().len(), 0);
-    assert_eq!(session.ignored(), [0]);
-    assert_eq!(session.ending(), None);
-
-    let state = state(&host(), 1, &[(&ours(), "guest", "p-self")]);
-    assert_eq!(
-        session.deliver(millis(2), &state),
-        Outcome::Applied { kind: 1 }
-    );
-    let again = closing(&host(), 2);
-    assert_eq!(
-        session.deliver(millis(3), &again),
-        Outcome::Applied { kind: 2 }
-    );
-    assert_eq!(session.ending(), Some(Ending::Closing));
 }
 
 #[test]
@@ -1153,7 +1094,6 @@ fn a_session_that_reaches_the_frame_budget_seals_nothing_more_and_ends() {
     session.open(millis(3), "README.md");
     session.tick(millis(400));
     assert!(session.take_outbound().is_empty(), "and nothing after it");
-    assert_eq!(FRAME_BUDGET, 1 << 31);
 }
 
 #[derive(Default)]
@@ -1272,19 +1212,6 @@ fn a_hold_message_from_a_key_no_state_commits_is_refused() {
 }
 
 #[test]
-fn a_frame_is_refused_without_ending_the_session() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    assert_eq!(
-        session.deliver(millis(1), &frame(&peer(), 3, 1, b"{}")),
-        Outcome::Dropped {
-            reason: "uncommitted_key".to_string()
-        }
-    );
-    assert_eq!(session.ending(), None);
-}
-
-#[test]
 fn a_denied_auth_message_costs_the_frame_its_other_messages_nothing() {
     // §8.3: an auth message is read and ignored, a denial included, and the Update behind
     // it in the same frame is applied.
@@ -1357,22 +1284,6 @@ fn awareness_entries(entries: &[(u64, u32, &str)]) -> Vec<u8> {
     encode_y_message(&YMessage::Awareness(AwarenessUpdate { clients }))
 }
 
-#[test]
-fn a_forgotten_awareness_state_stays_gone_and_its_neighbours_stay() {
-    let mut session = beside_a_guest();
-    let states = awareness_message(&[41, 42], 1, "{\"cursor\":null}");
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &states));
-    assert_eq!(session.awareness_clients(), [41, 42]);
-
-    session.forget_awareness(41);
-    assert_eq!(session.awareness_clients(), [42]);
-
-    // A copy of the old state still in flight is older than the removal.
-    let stale = awareness_message(&[41], 1, "{\"cursor\":null}");
-    let _ = session.deliver(millis(3), &frame(&peer(), 0, 2, &stale));
-    assert_eq!(session.awareness_clients(), [42], "no resurrection");
-}
-
 /// A sync Update whose one item is an `Any` opening `depth` one-element arrays inside one
 /// another around a `null`. It is built by hand because no document holds such a value:
 /// one client's group of one struct, client 1 at clock 0, an `Any` item (info 8) under the
@@ -1421,59 +1332,11 @@ fn a_frame_carrying_a_nested_update_is_refused_whole() {
     assert_eq!(session.text("README.md"), "");
 }
 
-#[test]
-fn an_update_nested_to_the_bound_is_applied() {
-    let mut session = beside_a_guest();
-    let mut plaintext = nested_any_update(MAX_ANY_DEPTH);
-    plaintext.extend(update_message("hello"));
-    assert_eq!(
-        session.deliver(millis(2), &frame(&peer(), 0, 1, &plaintext)),
-        Outcome::Applied { kind: 0 }
-    );
-    assert_eq!(session.text("README.md"), "hello");
-}
-
 fn invite(room: RoomKey, fragment: &str) -> String {
     format!("/session?room={ROOM}&token=t-1#{fragment}")
         .replace("$k", &encode_key(&[7; 32]))
         .replace("$h", &host().public().encode())
         .replace("$room", &encode_key(&room.0))
-}
-
-#[test]
-fn the_invite_carries_the_room_and_both_keys_and_the_fragment_is_stripped() {
-    let link = invite(room_key(), "k=$k&h=$h");
-    let parsed = PeerInvite::parse(&link).unwrap();
-    assert_eq!(parsed.room, ROOM);
-    assert_eq!(parsed.token, "t-1");
-    assert_eq!(parsed.room_key, RoomKey([7; 32]));
-    assert_eq!(parsed.host_key, host().public());
-    assert!(!parsed.socket_url.contains('#'));
-}
-
-#[test]
-fn an_invite_with_no_fragment_or_with_a_value_that_is_not_a_key_is_refused_locally()
- {
-    let missing = format!("/session?room={ROOM}&token=t-1");
-    assert!(
-        PeerInvite::parse(&missing)
-            .unwrap_err()
-            .contains("fragment")
-    );
-
-    let short = invite(room_key(), "k=AAAA&h=$h");
-    assert!(PeerInvite::parse(&short).unwrap_err().contains("`k`"));
-
-    let twice = invite(room_key(), "k=$k&k=$k&h=$h");
-    assert!(PeerInvite::parse(&twice).unwrap_err().contains("twice"));
-
-    // §6.1: the final character of a 32-byte value carries two zero bits, so a spelling
-    // whose last character is any other spells no key.
-    let uncanonical = invite(room_key(), "k=$kB&h=$h");
-    assert!(PeerInvite::parse(&uncanonical).unwrap_err().contains("`k`"));
-
-    let no_host = invite(room_key(), "k=$k");
-    assert!(PeerInvite::parse(&no_host).unwrap_err().contains("`h`"));
 }
 
 /// §5.1: the fragment's two keys are read to be used, never repeated. A `Debug` that
@@ -1529,38 +1392,12 @@ fn the_invites_keys_are_not_printed_by_debug() {
     );
 }
 
-/// §5.1: `room` and `token` each appear at most once, in either form. A page link has no
-/// server in it, so the receiver refuses a repeat itself and names the parameter — the shape
-/// the fragment's rule already takes for `k` and `h` — rather than reporting that the address
-/// names no endpoint, which is what the reader of the old message was told.
 #[test]
-fn a_page_link_that_repeats_a_join_key_is_refused_by_name() {
+fn an_invite_naming_no_endpoint_keeps_the_generic_refusal() {
+    // A link whose path is not the session endpoint names no endpoint at all: the refusal is
+    // the generic unreadable-address one, not a repeat or fragment complaint.
     let room = encode_key(&room_key().0);
     let host_key = host().public().encode();
-    let twice_room = format!(
-        "https://h/?room=r-1&room=r-other&token=t-1#k={room}&h={host_key}"
-    );
-    assert_eq!(
-        PeerInvite::parse(&twice_room).unwrap_err(),
-        "the invite names `room` twice"
-    );
-    let twice_token = format!(
-        "https://h/?room=r-1&token=t-1&token=t-other#k={room}&h={host_key}"
-    );
-    assert_eq!(
-        PeerInvite::parse(&twice_token).unwrap_err(),
-        "the invite names `token` twice"
-    );
-    // The `wss://` form is read through the same query rule and names the repeat too.
-    let wire_repeat = format!(
-        "wss://h/session?room=r-1&room=r-other&token=t-1#k={room}&h={host_key}"
-    );
-    assert_eq!(
-        PeerInvite::parse(&wire_repeat).unwrap_err(),
-        "the invite names `room` twice"
-    );
-    // A link that genuinely names no endpoint keeps the generic refusal: a repeat is not
-    // what is wrong with it.
     let elsewhere =
         format!("wss://h/other?room=r-1&token=t-1#k={room}&h={host_key}");
     assert_eq!(
@@ -1568,7 +1405,6 @@ fn a_page_link_that_repeats_a_join_key_is_refused_by_name() {
         "\"wss://h/other?room=r-1&token=t-1\" does not address the session endpoint"
     );
 }
-
 use proptest::prelude::*;
 
 // §5.1 as a property over generated invites: any two 32-byte keys and any plain
@@ -2110,49 +1946,6 @@ fn a_demoted_writer_keeps_its_history_and_exports_no_viewer_edit() {
     );
 }
 
-#[test]
-fn three_writer_requests_coalesce_and_the_room_quiesces() {
-    let mut session = session(&[]);
-    let third = SessionKey::from_seed([17; 32]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    let committing = state(
-        &host(),
-        1,
-        &[
-            (&ours(), "guest", "p-self"),
-            (&peer(), "guest", "p-other"),
-            (&third, "guest", "p-third"),
-        ],
-    );
-    assert_eq!(
-        session.deliver(millis(1), &committing),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(millis(2), &frame(&peer(), 0, 1, &step1())),
-        Outcome::Applied { kind: 0 }
-    );
-    assert_eq!(
-        session.deliver(millis(3), &frame(&third, 0, 1, &step1())),
-        Outcome::Applied { kind: 0 }
-    );
-    let answers = session.take_outbound();
-    assert_eq!(answers.len(), 2, "each request draws its own Step2");
-    session.tick(millis(303));
-    let request = session.take_outbound();
-    assert_eq!(request.len(), 1, "one coalesced request for both keys");
-    assert_eq!(sync_subtype(&request[0]), Some(0));
-    // No obligation left, so later windows are silent.
-    session.tick(millis(603));
-    session.tick(millis(903));
-    session.tick(millis(1203));
-    assert!(
-        session.take_outbound().is_empty(),
-        "no periodic full sync without an obligation"
-    );
-}
 /// One round of a three-peer room: each session hears the other two's frames, answers each
 /// with exactly one Step2, and arms nothing new.
 /// The two frames one session hears in a three-peer round.

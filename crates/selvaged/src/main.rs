@@ -459,24 +459,13 @@ mod tests {
         }
     }
 
-    /// The default plan, which is what no flags at all must produce.
-    fn defaults() -> Run {
-        plan(&[])
-    }
-
-    #[test]
-    fn defaults_bind_loopback_with_the_reference_grace() {
-        let plan = defaults();
-        assert_eq!(
-            plan.addr,
-            DEFAULT_ADDRESS.parse().expect("the default binds")
-        );
-        assert_eq!(plan.page, None);
-        assert_eq!(plan.config, ServerConfig::default());
-    }
-
+    /// The flags set what they name, and no flags at all produce the default plan.
     #[test]
     fn flags_set_the_bind_address_and_the_grace() {
+        assert_eq!(
+            plan(&[]).addr,
+            DEFAULT_ADDRESS.parse().expect("the default address parses")
+        );
         let plan =
             plan(&["--listen", "0.0.0.0:9000", "--room-grace-ms", "5000"]);
         assert_eq!(

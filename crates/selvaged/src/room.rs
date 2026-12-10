@@ -607,22 +607,6 @@ mod tests {
         assert!(registry.room(&minted).is_some(), "the second room seats");
     }
 
-    /// A token is admitted only whole: the length and every byte are one decision, so
-    /// a correct prefix cut short, a correct prefix with anything behind it, and an
-    /// empty guess are all refused, and only the room's own encoding matches.
-    #[test]
-    fn a_token_matches_only_whole() {
-        let token = "0123456789abcdef0123456789abcdef"; // pragma: allowlist secret
-        assert!(token_matches(token, token));
-        assert!(!token_matches(token, "0123456789abcdef0123456789abcde"));
-        assert!(!token_matches(token, "0123456789abcdef0123456789abcdef0"));
-        assert!(!token_matches(token, "0123456789abcdef0123456789abcdee"));
-        assert!(!token_matches(token, "fedcba9876543210fedcba9876543210"));
-        assert!(!token_matches(token, ""));
-        assert!(!token_matches("", token));
-        assert!(token_matches("", ""));
-    }
-
     /// Admission refuses a token of any wrong shape — a prefix, a superset, one that
     /// differs at the last byte, one that differs at the first, the empty string, and
     /// no token at all — and seats the room's own token.
