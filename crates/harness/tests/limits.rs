@@ -5,7 +5,7 @@
 //! and the section that owns it. A constant here is a copy of one, and a copy drifts
 //! silently — the number still looks right in the code it sits in. This test reads the
 //! vendored copy (`scripts/sync-limits.sh` refreshes it) and fails when a constant and its
-//! entry disagree.
+//! entry disagree, and when the specification publishes a bound no constant here answers.
 //!
 //! The file is vendored inside the Cargo workspace and handed in as `SELVAGE_LIMITS`, because
 //! the Nix sandbox receives only the workspace. A missing file or entry must fail rather
@@ -94,7 +94,6 @@ fn wide(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-/// A byte count in the `MiB` a bound publishes.
 /// A byte count in the `MiB` a bound publishes. A count that is not a whole number of MiB has
 /// no published value to equal, so it reads as `u64::MAX` and fails the comparison below
 /// rather than passing on its truncated quotient.
@@ -156,6 +155,9 @@ fn the_workspace_bounds_are_the_published_ones() {
         ("listing_path_bytes_total", in_mib(host::MAX_LISTING_BYTES)),
         ("http_request_head", in_kib(MAX_HEAD_BYTES)),
         ("ws_ping_unanswered_intervals", u64::from(MAX_MISSED_PINGS)),
+        // One constant bounds both the frame and the message size at the socket
+        // (`max_frame_size` and `max_message_size` take the same value), so the two
+        // published bounds are compared against it here rather than against two copies.
         ("inbound_frame", in_mib(MAX_FRAME_BYTES)),
         ("inbound_message", in_mib(MAX_FRAME_BYTES)),
         ("frame_budget", selvage_client::peer::FRAME_BUDGET),
