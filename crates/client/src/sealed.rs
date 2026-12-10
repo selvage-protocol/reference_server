@@ -660,7 +660,10 @@ pub struct Reader {
     pub frame_key: FrameKey,
     pub host_key: PublicKey,
     /// The keys an applied state commits, under the canonical spelling of each key.
-    pub committed: BTreeMap<String, Committed>,
+    committed: BTreeMap<String, Committed>,
+    /// Each committed key's canonical spelling under its key id, in `committed` order.
+    /// Rebuilt when a state is applied, so a frame lookup hashes nothing.
+    by_id: HashMap<KeyId, Vec<String>>,
     /// The guards a *client's* mutation census removes from the ten-step read
     /// (`runner/sealed.py`'s table, as much of it as a subject's mutation needs).
     pub mutations: Mutations,
@@ -684,6 +687,7 @@ impl Reader {
             frame_key: room_key.frame_key(room_id),
             host_key,
             committed: BTreeMap::new(),
+            by_id: HashMap::new(),
             mutations: Mutations::default(),
             marks: HashMap::new(),
             marks_moved: 0,
@@ -694,6 +698,12 @@ impl Reader {
         }
     }
 
+    /// The keys an applied state commits, under the canonical spelling of each key.
+    #[must_use]
+    pub const fn committed_entries(&self) -> &BTreeMap<String, Committed> {
+        &self.committed
+    }
+
     /// The committed entries an 8-byte id names, in UTF-16 code-unit order of the key.
     ///
     /// §6.1 makes the `key_id` an **index** and not an identity: a receiver resolves it
@@ -701,11 +711,14 @@ impl Reader {
     /// that fails rather than a misattribution.
     #[must_use]
     pub fn by_key_id(&self, id: KeyId) -> Vec<&Committed> {
-        // `BTreeMap` iterates in key order, which over ASCII is UTF-16 code-unit order.
-        self.committed
-            .values()
-            .filter(|peer| peer.key.id() == id)
-            .collect()
+        // `by_id` lists each id's spellings in `committed` order, which over ASCII is
+        // UTF-16 code-unit order, so this walk gives the same entries the map walk did.
+        self.by_id.get(&id).map_or_else(Vec::new, |names| {
+            names
+                .iter()
+                .filter_map(|name| self.committed.get(name))
+                .collect()
+        })
     }
 
     /// The role the applied state gives a key id, or `None` when nothing commits it.
@@ -732,8 +745,8 @@ impl Reader {
     /// a key resolves to its own entry exactly.
     #[must_use]
     pub fn role_of_key(&self, key: PublicKey) -> Option<&str> {
-        self.committed
-            .values()
+        self.by_key_id(key.id())
+            .into_iter()
             .find(|peer| peer.key == key)
             .map(|peer| peer.role.as_str())
     }
@@ -907,8 +920,7 @@ impl Reader {
         if self.marks.len() <= UNCOMMITTED_MARKS {
             return;
         }
-        let committed: BTreeSet<KeyId> =
-            self.committed.values().map(|peer| peer.key.id()).collect();
+        let committed: BTreeSet<KeyId> = self.by_id.keys().copied().collect();
         let uncommitted = self
             .marks
             .keys()
@@ -1004,6 +1016,15 @@ impl Reader {
                 ))
             })
             .collect();
+        // One hash per committed key, here at state time. Appending in `committed`
+        // order keeps each id's spellings in the order `by_key_id` has always returned.
+        self.by_id = self.committed.iter().fold(
+            HashMap::new(),
+            |mut index, (name, peer)| {
+                index.entry(peer.key.id()).or_default().push(name.clone());
+                index
+            },
+        );
         self.listing = state
             .listing
             .iter()
@@ -1238,6 +1259,20 @@ mod tests {
         RoomKey(raw)
     }
 
+    fn commit_one(reader: &mut Reader, public: PublicKey, role: &str) {
+        reader.apply_own(&RoomState {
+            issued: 0,
+            listing: Vec::new(),
+            peers: BTreeMap::from([(
+                public.encode(),
+                PeerEntry {
+                    peer_id: "p-1".to_string(),
+                    role: role.to_string(),
+                },
+            )]),
+        });
+    }
+
     #[test]
     fn a_key_round_trips_through_its_canonical_encoding() {
         let raw = [
@@ -1391,14 +1426,7 @@ mod tests {
         let signer = SessionKey::from_seed([9u8; 32]);
         let public = signer.public();
         let mut reader = Reader::new("R7f3a2c19", key, PublicKey([1u8; 32]));
-        reader.committed.insert(
-            public.encode(),
-            Committed {
-                key: public,
-                role: "guest".to_string(),
-                peer_id: "p-1".to_string(),
-            },
-        );
+        commit_one(&mut reader, public, "guest");
         let recipe = Recipe {
             room_id: "R7f3a2c19",
             frame_key: &frame_key,
@@ -1427,14 +1455,7 @@ mod tests {
         let viewer = SessionKey::from_seed([11u8; 32]);
         let public = viewer.public();
         let mut reader = Reader::new("R7f3a2c19", key, PublicKey([1u8; 32]));
-        reader.committed.insert(
-            public.encode(),
-            Committed {
-                key: public,
-                role: "viewer".to_string(),
-                peer_id: "p-1".to_string(),
-            },
-        );
+        commit_one(&mut reader, public, "viewer");
         // message type 0 (sync), sub-type 1 (SyncStep2), then a zero length payload.
         let plaintext = [0u8, 1, 0];
         let frame = seal(
@@ -1462,14 +1483,7 @@ mod tests {
         let viewer = SessionKey::from_seed([11u8; 32]);
         let public = viewer.public();
         let mut reader = Reader::new("R7f3a2c19", key, PublicKey([1u8; 32]));
-        reader.committed.insert(
-            public.encode(),
-            Committed {
-                key: public,
-                role: "viewer".to_string(),
-                peer_id: "p-1".to_string(),
-            },
-        );
+        commit_one(&mut reader, public, "viewer");
         // A SyncStep1 first (type 0, sub-type 0, a one-byte empty state vector) and an Update
         // second (type 0, sub-type 2, an empty update): the content is not the frame's first
         // message, and §6.1's step 10 reads the whole stream.
@@ -1499,14 +1513,7 @@ mod tests {
         let viewer = SessionKey::from_seed([11u8; 32]);
         let public = viewer.public();
         let mut reader = Reader::new("R7f3a2c19", key, PublicKey([1u8; 32]));
-        reader.committed.insert(
-            public.encode(),
-            Committed {
-                key: public,
-                role: "viewer".to_string(),
-                peer_id: "p-1".to_string(),
-            },
-        );
+        commit_one(&mut reader, public, "viewer");
         // An Auth message first (`yrs` reads it as a status varint, `PERMISSION_GRANTED`), then
         // a sync Update: a walk that reads Auth as a length-prefixed buffer loses alignment
         // and can miss the Update behind it.
