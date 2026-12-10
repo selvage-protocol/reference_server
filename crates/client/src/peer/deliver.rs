@@ -11,6 +11,7 @@ use super::report::Published;
 use crate::host::HostReason;
 use crate::nesting::decode_update;
 use crate::sealed::Announcement;
+use crate::sealed::Guard;
 use crate::sealed::Payload;
 use crate::sealed::PublicKey;
 use crate::sealed::Verdict;
@@ -53,8 +54,19 @@ impl PeerSession {
         // with: vector 155 delivers a closing at edition 2 and then a state at 1, and the
         // state must still be the first edition this client holds.
         let issued = self.reader.issued;
+        // The session's any-closing mutation removes the byte layer's own ignore, so a
+        // census can still observe the closing applied at this layer instead.
+        if self.mutating("any-closing") {
+            self.reader.mutations.remove(Guard::OrphanClosing);
+        }
         let ended = self.reader.ended;
         let verdict = self.reader.read(frame);
+        if verdict.ignored {
+            self.ignored.push(index);
+            return Outcome::Ignored {
+                kind: verdict.kind.unwrap_or_default(),
+            };
+        }
         if !verdict.ok {
             self.note_refusal(clock, &verdict);
             return self.refuse(index, &verdict);

@@ -40,7 +40,7 @@ mod session;
 
 use session::{Applicant, Session, grace_ms, handshake};
 
-const MAX_HEAD_BYTES: usize = 16 * 1024;
+pub const MAX_HEAD_BYTES: usize = 16 * 1024;
 const NOT_FOUND: &str = r#"{"error":"not found","hint":"try /session (WebSocket) or /meta (HTTP)"}"#;
 const PAGE_NOT_FOUND: &str = r#"{"error":"not found","hint":"no such file in the served page directory"}"#;
 const METHOD_NOT_ALLOWED: &str = r#"{"error":"method not allowed","hint":"GET answers, HEAD answers headers-only"}"#;
@@ -425,7 +425,7 @@ async fn join_writer(writer: &mut JoinHandle<()>) {
 /// `peer.left`, and the room's grace period when it was the last one. At the reference
 /// `ping_interval` of 30 s a peer has two intervals — 60 s of complete silence — before
 /// anything happens to it.
-const MAX_MISSED_PINGS: u32 = 2;
+pub const MAX_MISSED_PINGS: u32 = 2;
 
 /// A seated session plus the plumbing that keeps it alive.
 struct Live {
