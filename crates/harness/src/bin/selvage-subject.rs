@@ -24,7 +24,7 @@
 //! rule and not a copy of it: §5.1's is [`PeerInvite::parse`], which `RelaySession::join`
 //! also calls, because this layer opens no socket.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use std::str;
@@ -462,118 +462,63 @@ fn session(state: &mut State) -> Result<&mut Running, String> {
 /// The guard a link carried is this subject's own state and is reported whichever session is in
 /// it, because a link guard is removed before any session exists.
 fn state_report(state: &State) -> Result<Value, String> {
-    let report = match state.running.as_ref() {
-        None => Report::empty(),
-        Some(running) => {
-            // A frame this session could not produce would leave it looking like a client with
-            // nothing to say, which is the one thing a subject must never do quietly.
-            if let Some(fault) = running.peer.fault() {
-                return Err(format!(
-                    "this session could not publish a frame: {fault}"
-                ));
-            }
-            Report::of(&running.peer)
-        }
-    };
-    Ok(report
-        .with_link_mutation(state.removed_on_the_link.as_deref())
-        .json())
-}
-
-/// One report, built in one place so that the session's and the empty one are one shape.
-struct Report {
-    text: Map<String, Value>,
-    documents: Vec<String>,
-    applied: Vec<Value>,
-    dropped: Vec<Value>,
-    published: u64,
-    handshake: u64,
-    frames: u64,
-    ended: bool,
-    ending: Option<&'static str>,
-    listing: Vec<String>,
-    holds: BTreeMap<String, Vec<String>>,
-    mutation: Option<String>,
-}
-
-impl Report {
-    /// The report of a client that has joined nothing.
-    fn empty() -> Self {
-        Self {
-            text: Map::new(),
-            documents: Vec::new(),
-            applied: Vec::new(),
-            dropped: Vec::new(),
-            published: 0,
-            handshake: 0,
-            frames: 0,
-            ended: false,
-            ending: None,
-            listing: Vec::new(),
-            holds: BTreeMap::new(),
-            mutation: None,
-        }
-    }
-
-    /// This report with the guard a link carried, which no session holds.
-    fn with_link_mutation(mut self, removed: Option<&str>) -> Self {
-        if let Some(name) = removed {
-            self.mutation = Some(name.to_string());
-        }
-        self
-    }
-
-    fn of(peer: &PeerSession) -> Self {
-        let documents = peer.documents();
-        let mut text: Map<String, Value> = Map::new();
-        for path in &documents {
-            let _ = text.insert(path.clone(), json!(peer.text(path)));
-        }
-        Self {
-            text,
-            documents,
-            applied: peer
-                .applied()
-                .iter()
-                .map(|applied| json!({"frame": applied.frame, "kind": applied.kind}))
-                .collect(),
-            dropped: peer
-                .dropped()
-                .iter()
-                .map(|dropped| json!({"frame": dropped.frame, "reason": dropped.reason}))
-                .collect(),
-            published: peer.published(),
-            handshake: peer.handshake(),
-            frames: peer.frames(),
-            ended: peer.ending().is_some(),
-            // §13.10 requires a client to say why it ended; nothing asserts this member and a
-            // person reading a failed run needs it.
-            ending: peer.ending().map(Ending::as_str),
-            listing: peer.listing().to_vec(),
-            holds: peer.peer_holds(),
-            mutation: peer.mutation().map(str::to_string),
-        }
-    }
-
-    fn json(&self) -> Value {
-        json!({
-            "text": self.text,
-            "documents": self.documents,
-            "applied": self.applied,
-            "dropped": self.dropped,
-            "published": self.published,
-            "handshake": self.handshake,
-            "frames": self.frames,
-            "ended": self.ended,
-            "ending": self.ending,
-            "listing": self.listing,
-            "holds": self.holds,
+    let Some(running) = state.running.as_ref() else {
+        return Ok(json!({
+            "text": {},
+            "documents": [],
+            "applied": [],
+            "dropped": [],
+            "published": 0,
+            "handshake": 0,
+            "frames": 0,
+            "ended": false,
+            "ending": null,
+            "listing": [],
+            "holds": {},
             "peers": [],
-            "mutation": self.mutation,
-        })
+            "mutation": state.removed_on_the_link,
+        }));
+    };
+    // A frame this session could not produce would leave it looking like a client with
+    // nothing to say, which is the one thing a subject must never do quietly.
+    if let Some(fault) = running.peer.fault() {
+        return Err(format!("this session could not publish a frame: {fault}"));
     }
+    let peer = &running.peer;
+    let documents = peer.documents();
+    let text: Map<String, Value> = documents
+        .iter()
+        .map(|path| (path.clone(), json!(peer.text(path))))
+        .collect();
+    Ok(json!({
+        "text": text,
+        "documents": documents,
+        "applied": peer
+            .applied()
+            .iter()
+            .map(|applied| json!({"frame": applied.frame, "kind": applied.kind}))
+            .collect::<Vec<_>>(),
+        "dropped": peer
+            .dropped()
+            .iter()
+            .map(|dropped| json!({"frame": dropped.frame, "reason": dropped.reason}))
+            .collect::<Vec<_>>(),
+        "published": peer.published(),
+        "handshake": peer.handshake(),
+        "frames": peer.frames(),
+        "ended": peer.ending().is_some(),
+        // §13.10 requires a client to say why it ended; nothing asserts this member and a
+        // person reading a failed run needs it.
+        "ending": peer.ending().map(Ending::as_str),
+        "listing": peer.listing(),
+        "holds": peer.peer_holds(),
+        "peers": [],
+        "mutation": state
+            .removed_on_the_link
+            .clone()
+            .or_else(|| peer.mutation().map(str::to_string)),
+    }))
 }
-
 // --- reading the command's members ---------------------------------------------
 
 fn text<'a>(value: &'a Value, member: &str) -> Result<&'a str, String> {
