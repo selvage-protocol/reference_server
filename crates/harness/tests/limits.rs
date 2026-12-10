@@ -11,7 +11,7 @@
 //! the Nix sandbox receives only the workspace. A missing file or entry must fail rather
 //! than silently skip the comparison.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,10 @@ use std::path::{Path, PathBuf};
 use selvage_client::{host, sealed};
 use selvage_protocol as proto;
 use selvage_protocol::close;
-use selvaged::{ServerConfig, budget, room};
+use selvaged::{
+    MAX_FRAME_BYTES, MAX_HEAD_BYTES, MAX_MISSED_PINGS, ServerConfig, budget,
+    room,
+};
 use serde::Deserialize;
 
 /// The scale of a `MiB` entry, in bytes.
@@ -92,13 +95,27 @@ fn wide(value: usize) -> u64 {
 }
 
 /// A byte count in the `MiB` a bound publishes.
+/// A byte count in the `MiB` a bound publishes. A count that is not a whole number of MiB has
+/// no published value to equal, so it reads as `u64::MAX` and fails the comparison below
+/// rather than passing on its truncated quotient.
 fn in_mib(bytes: usize) -> u64 {
-    wide(bytes).checked_div(MIB).unwrap_or(u64::MAX)
+    exact_multiple(bytes, MIB)
 }
 
-/// A byte count in the `KiB` a bound publishes.
+/// A byte count in the `KiB` a bound publishes, held to the same exactness as [`in_mib`].
 fn in_kib(bytes: usize) -> u64 {
-    wide(bytes).checked_div(1024).unwrap_or(u64::MAX)
+    exact_multiple(bytes, 1024)
+}
+
+/// `bytes` in units of `scale`, or `u64::MAX` when `scale` does not divide it exactly.
+fn exact_multiple(bytes: usize, scale: u64) -> u64 {
+    let wide_bytes = wide(bytes);
+    match wide_bytes.checked_div(scale) {
+        Some(quotient) if quotient.checked_mul(scale) == Some(wide_bytes) => {
+            quotient
+        }
+        _ => u64::MAX,
+    }
 }
 
 /// Every constant this workspace owns that a published bound names, in the unit that bound
@@ -108,7 +125,7 @@ fn the_workspace_bounds_are_the_published_ones() {
     let published = published().unwrap_or_else(|error| panic!("{error}"));
     let config = ServerConfig::default();
 
-    let owned: [(&str, u64); 20] = [
+    let owned: [(&str, u64); 24] = [
         ("hello_timeout", config.hello_timeout.as_secs()),
         ("http_head_timeout", config.head_timeout.as_secs()),
         ("ws_ping_interval", config.ping_interval.as_secs()),
@@ -137,6 +154,10 @@ fn the_workspace_bounds_are_the_published_ones() {
         ("listing_path_bytes", wide(sealed::MAX_PATH_BYTES)),
         ("listing_paths", wide(host::MAX_LISTING_PATHS)),
         ("listing_path_bytes_total", in_mib(host::MAX_LISTING_BYTES)),
+        ("http_request_head", in_kib(MAX_HEAD_BYTES)),
+        ("ws_ping_unanswered_intervals", u64::from(MAX_MISSED_PINGS)),
+        ("inbound_frame", in_mib(MAX_FRAME_BYTES)),
+        ("inbound_message", in_mib(MAX_FRAME_BYTES)),
     ];
 
     let mut missing = Vec::new();
@@ -151,6 +172,18 @@ fn the_workspace_bounds_are_the_published_ones() {
             )),
         }
     }
+    // The other direction: a published bound with no workspace constant compared against it
+    // is a bound that can drift unobserved, which is the failure this test exists to prevent.
+    let owned_names: BTreeSet<&str> =
+        owned.iter().map(|(name, _)| *name).collect();
+    let unowned: Vec<&String> = published
+        .keys()
+        .filter(|name| !owned_names.contains(name.as_str()))
+        .collect();
+    assert!(
+        unowned.is_empty(),
+        "the specification publishes bounds this workspace does not compare: {unowned:?}"
+    );
     assert!(
         missing.is_empty(),
         "the published bounds carry no entry for {missing:?}"

@@ -10,6 +10,9 @@ mod net;
 pub mod page;
 pub mod room;
 
+/// The wire bounds the specification publishes (`specification/schema/limits.json`), re-exported
+/// so the harness's limits test compares them instead of restating them.
+pub use net::{MAX_FRAME_BYTES, MAX_HEAD_BYTES, MAX_MISSED_PINGS};
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
