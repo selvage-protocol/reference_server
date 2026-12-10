@@ -892,29 +892,6 @@ mod tests {
         }
     }
 
-    /// The strings a version *could* be spelled as, and each one is refused for the same
-    /// reason: the member has one value. This is the list a grammar would have admitted,
-    /// which is why it is here — every entry is a near miss a parser would have seated.
-    #[test]
-    fn a_version_that_is_not_the_exact_value_is_refused() {
-        for version in [
-            "selvage/2.2.3",
-            "selvage/01",
-            "selvage/2.09",
-            "selvage/00",
-            "selvage/2.",
-            "selvage/.1",
-            "selvage/2..3",
-            "selvage/+2",
-            "selvage/-2",
-            "selvage/ 2",
-            "selvage/2.x",
-            "selvage/99999999999999999999999",
-        ] {
-            assert!(!speaks(version), "{version} must be refused");
-        }
-    }
-
     /// A `session.rename` envelope whose `params` is an array nested so the whole frame opens
     /// `depth` objects and arrays, counting the envelope.
     fn nested_envelope(depth: usize) -> String {

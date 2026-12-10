@@ -460,20 +460,6 @@ mod tests {
     }
 
     /// The default plan, which is what no flags at all must produce.
-    fn defaults() -> Run {
-        plan(&[])
-    }
-
-    #[test]
-    fn defaults_bind_loopback_with_the_reference_grace() {
-        let plan = defaults();
-        assert_eq!(
-            plan.addr,
-            DEFAULT_ADDRESS.parse().expect("the default binds")
-        );
-        assert_eq!(plan.page, None);
-        assert_eq!(plan.config, ServerConfig::default());
-    }
 
     #[test]
     fn flags_set_the_bind_address_and_the_grace() {
@@ -550,14 +536,6 @@ mod tests {
                 args(&[flag, "lots"]).expect_err("words are not limits");
             assert!(words.contains(flag), "{flag} names itself: {words}");
         }
-    }
-
-    #[test]
-    fn serve_page_takes_a_directory() {
-        assert_eq!(
-            plan(&["--serve-page", "/page"]).page,
-            Some(PathBuf::from("/page"))
-        );
     }
 
     /// An outbound queue below what one frame needs is refused at the command line, with

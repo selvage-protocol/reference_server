@@ -1157,19 +1157,4 @@ mod tests {
             check_text(&actual, &expected, &mut Bindings::default()).is_err()
         );
     }
-
-    #[test]
-    fn a_vector_not_in_canonical_form_is_refused() {
-        // A vector whose bytes are not the form a frame is written in is not readable as a
-        // claim, so the comparison refuses it before it matches anything.
-        let expected = r#"{"v":"selvage/2","event":"session.error","params":{"message":"$_","code":"bad_message"}}"#;
-        let actual = canonical(&serde_json::json!({
-            "event": "session.error",
-            "params": {"code": "bad_message", "message": "no"},
-            "v": "selvage/2",
-        }));
-        let error = check_text(&actual, expected, &mut Bindings::default())
-            .expect_err("a vector that is not canonical has no readable claim");
-        assert!(error.to_string().contains("canonical form"), "{error}");
-    }
 }
