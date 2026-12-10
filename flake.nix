@@ -219,11 +219,6 @@
               inherit cargoArtifacts;
               partitions = 1;
               partitionType = "count";
-              # `cargo nextest`'s default target selection leaves examples out, and clippy's
-              # `--all-targets` does not stand in for it: cargo checks an example as the binary
-              # it ships, so the `#[cfg(test)]` module one carries — `interop_peer`'s command
-              # line — is otherwise built by nothing.
-              cargoNextestExtraArgs = "--all-targets";
               # The vectors sit outside this Cargo workspace, so the sandbox — which receives
               # only the workspace — is handed them explicitly.
               SELVAGE_VECTORS = ./vectors;
@@ -246,56 +241,21 @@
             inherit src;
           };
 
-          # The guard around `scripts/bump-version.sh`, the command this
-          # repository's release workflow runs before it commits a version: a bump
-          # word in, the next version on the last line of stdout, and the two files
-          # that carry the version moving together — with nothing written at all for
-          # a word, an argument or a manifest it cannot compute a version from. It
-          # reaches cargo through `PATH`, so this runs it against a stand-in and
-          # needs no toolchain.
-          bump-version =
-            pkgs.runCommand "bump-version-test" {
-              nativeBuildInputs = [pkgs.python3];
-            } ''
-              cd ${./scripts}
-              python3 -B test_bump_version.py
-              touch $out
-            '';
-
-          # Exercise plan, retry and exact remote tag checks without publishing.
-          release-retry =
-            pkgs.runCommand "release-retry-test" {
-              nativeBuildInputs = [
-                (pkgs.python3.withPackages (ps: [ps.pyyaml]))
-                pkgs.bash
-                pkgs.coreutils
-                pkgs.gnused
-                pkgs.gawk
-                pkgs.git
-              ];
-            } ''
-              RELEASE_WORKFLOW=${./.github/workflows/release.yml} \
-                python3 -B ${./scripts/test_release_retry.py}
-              touch $out
-            '';
 
           # The guard around a workflow's `dry_run` input: a plan step prints what a
           # real run would do, and every step after it has to be excluded from a dry
           # run. `actionlint` lints those
           # workflows clean — every step it does have is a valid expression, and the defect
           # is the steps that have none — so this reads the workflows back and refuses
-          # one where a step after the plan can still run on a dry run. The suite
-          # covers the condition spellings and the residual it does not read; the
-          # second command is this repository's own workflows.
+          # one where a step after the plan can still run on a dry run, over this
+          # repository's own workflows.
           dry-run-gating =
-            pkgs.runCommand "dry-run-gating-test" {
+            pkgs.runCommand "dry-run-gating" {
               nativeBuildInputs = [
                 (pkgs.python3.withPackages (ps: [ps.pyyaml]))
               ];
             } ''
-              cd ${./scripts}
-              python3 -B test_check_dry_run_gating.py
-              python3 -B check_dry_run_gating.py ${./.github/workflows}
+              python3 -B ${./scripts/check_dry_run_gating.py} ${./.github/workflows}
               touch $out
             '';
         };

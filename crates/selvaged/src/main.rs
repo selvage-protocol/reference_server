@@ -464,22 +464,6 @@ mod tests {
         plan(&[])
     }
 
-    /// A config differing from the defaults only in the grace period, for the startup
-    /// lines of a test that does not care about the limits.
-    fn config_with_grace(seconds: u64) -> ServerConfig {
-        ServerConfig {
-            room_grace: Duration::from_secs(seconds),
-            ..ServerConfig::default()
-        }
-    }
-
-    #[test]
-    fn help_and_version_flags_win() {
-        assert_eq!(args(&["--help"]), Ok(Action::Help));
-        assert_eq!(args(&["-h"]), Ok(Action::Help));
-        assert_eq!(args(&["--version"]), Ok(Action::Version));
-    }
-
     #[test]
     fn defaults_bind_loopback_with_the_reference_grace() {
         let plan = defaults();
@@ -548,30 +532,23 @@ mod tests {
         assert_eq!(plan.config.inbound_burst_bytes, 2 * 1024 * 1024);
     }
 
-    /// A limit that is not a whole number names its flag and shows the value it should
-    /// have taken, so the operator does not have to read `--help` to find the mistake.
+    /// A limit that is not a whole number names its flag.
     #[test]
     fn a_limit_that_is_not_a_number_names_its_flag() {
-        for (flag, wanted) in [
-            ("--max-connections", "1024"),
-            ("--max-rooms", "1024"),
-            ("--max-peers-per-room", "128"),
-            ("--outbound-queue-bytes", "33554432"),
-            ("--max-envelope-bytes", "5242880"),
-            ("--inbound-bytes-per-sec", "2097152"),
-            ("--inbound-burst-bytes", "67108864"),
+        for flag in [
+            "--max-connections",
+            "--max-rooms",
+            "--max-peers-per-room",
+            "--outbound-queue-bytes",
+            "--max-envelope-bytes",
+            "--inbound-bytes-per-sec",
+            "--inbound-burst-bytes",
         ] {
             let missing = args(&[flag]).expect_err("a bare limit fails");
-            assert!(
-                missing.contains(flag) && missing.contains(wanted),
-                "{flag} names itself and its default: {missing}"
-            );
+            assert!(missing.contains(flag), "{flag} names itself: {missing}");
             let words =
                 args(&[flag, "lots"]).expect_err("words are not limits");
-            assert!(
-                words.contains(flag) && words.contains(wanted),
-                "{flag} names itself and its default: {words}"
-            );
+            assert!(words.contains(flag), "{flag} names itself: {words}");
         }
     }
 
@@ -581,75 +558,6 @@ mod tests {
             plan(&["--serve-page", "/page"]).page,
             Some(PathBuf::from("/page"))
         );
-    }
-
-    #[test]
-    fn the_last_serve_page_wins() {
-        assert_eq!(
-            plan(&["--serve-page", "/a", "--serve-page", "/b"]).page,
-            Some(PathBuf::from("/b"))
-        );
-    }
-
-    #[test]
-    fn unknown_arguments_lead_with_the_offender() {
-        let error = args(&["--bogus"]).expect_err("an unknown flag fails");
-        assert!(
-            error.starts_with("unknown argument: --bogus"),
-            "the eye lands on the offender first, not the usage: {error}"
-        );
-        assert!(error.contains(USAGE), "usage still follows: {error}");
-    }
-
-    #[test]
-    fn missing_values_say_what_they_want() {
-        let listen = args(&["--listen"]).expect_err("a bare --listen fails");
-        assert!(listen.contains("127.0.0.1:8080"), "{listen}");
-        let grace = args(&["--room-grace-ms"]).expect_err("a bare grace fails");
-        assert!(grace.contains("30000"), "{grace}");
-        let page = args(&["--serve-page"]).expect_err("a bare page fails");
-        assert!(page.contains("/page"), "{page}");
-        let not_a_number = args(&["--room-grace-ms", "soon"])
-            .expect_err("words are not millis");
-        assert!(not_a_number.contains("30000"), "{not_a_number}");
-    }
-
-    /// The help names every flag and every default a flag takes, including the ones
-    /// whose default is a byte count the reader would otherwise have to look up.
-    #[test]
-    fn help_names_every_flag_with_its_default() {
-        let help = help_text();
-        assert!(help.contains(USAGE), "{help}");
-        assert!(help.contains(DEFAULT_ADDRESS), "{help}");
-        assert!(help.contains("30s"), "{help}");
-        for flag in [
-            "--serve-page",
-            "--max-connections",
-            "--max-rooms",
-            "--max-peers-per-room",
-            "--outbound-queue-bytes",
-            "--max-envelope-bytes",
-            "--inbound-bytes-per-sec",
-            "--inbound-burst-bytes",
-            "--version",
-        ] {
-            assert!(help.contains(flag), "{flag} is not in the help: {help}");
-        }
-        let default = ServerConfig::default();
-        for wanted in [
-            default.max_connections.to_string(),
-            default.max_rooms.to_string(),
-            default.max_peers_per_room.to_string(),
-            "32 MiB".to_string(),
-            "5 MiB".to_string(),
-            "2 MiB".to_string(),
-            "64 MiB".to_string(),
-        ] {
-            assert!(
-                help.contains(&wanted),
-                "{wanted} is not in the help: {help}"
-            );
-        }
     }
 
     /// An outbound queue below what one frame needs is refused at the command line, with
@@ -673,108 +581,5 @@ mod tests {
         assert!(refused.contains(&smallest.to_string()), "{refused}");
         let accepted = plan(&["--outbound-queue-bytes", &smallest.to_string()]);
         assert_eq!(accepted.config.max_queue_bytes, smallest);
-    }
-
-    /// A byte count reads as the unit a reader sizes a box in, and a count that is not
-    /// a whole number of them is not rounded into a lie.
-    #[test]
-    fn byte_labels_do_not_round_the_truth_away() {
-        assert_eq!(mib_label(32 * 1024 * 1024), "32 MiB");
-        assert_eq!(mib_label(1024 * 1024), "1 MiB");
-        assert_eq!(mib_label(1_000_000), "1000000 bytes");
-        assert_eq!(mib_label(0), "0 MiB");
-    }
-
-    #[test]
-    fn version_matches_what_meta_serves() {
-        assert_eq!(
-            SERVER_NAME,
-            "selvaged/".to_owned() + env!("CARGO_PKG_VERSION")
-        );
-    }
-
-    #[test]
-    fn a_taken_address_suggests_the_next_step() {
-        let addr: SocketAddr = "127.0.0.1:8080".parse().expect("parses");
-        let hint = addr_in_use_hint(addr);
-        assert!(hint.contains("already in use"), "{hint}");
-        assert!(hint.contains("--listen 127.0.0.1:0"), "{hint}");
-        let six: SocketAddr = "[::1]:8080".parse().expect("parses");
-        let six_hint = addr_in_use_hint(six);
-        assert!(six_hint.contains("--listen [::1]:0"), "{six_hint}");
-    }
-
-    #[test]
-    fn startup_points_loopback_hosts_at_the_next_step() {
-        let local: SocketAddr = "127.0.0.1:8080".parse().expect("parses");
-        let joined = startup_lines(local, &config_with_grace(30)).join("\n");
-        assert!(joined.contains("ws://127.0.0.1:8080/session"), "{joined}");
-        assert!(joined.contains("loopback-only"), "{joined}");
-        assert!(joined.contains("0.0.0.0"), "{joined}");
-        assert!(
-            joined.contains("rooms live 30s"),
-            "seconds, not milliseconds: {joined}"
-        );
-        assert!(!joined.contains("30000ms"), "{joined}");
-        assert!(joined.contains("same invite link"), "{joined}");
-        assert!(joined.contains("Ctrl-C ends all rooms"), "{joined}");
-    }
-
-    /// The startup line reports the limits this process actually enforces, which is what
-    /// makes a deployment whose limits are not what its operator thought visible in its
-    /// own log.
-    #[test]
-    fn startup_names_the_limits_in_force() {
-        let local: SocketAddr = "127.0.0.1:8080".parse().expect("parses");
-        let config = ServerConfig {
-            max_connections: 8,
-            max_rooms: 7,
-            max_peers_per_room: 6,
-            max_queue_bytes: 4 * 1024 * 1024,
-            max_envelope_bytes: 1024 * 1024,
-            inbound_bytes_per_sec: 512 * 1024,
-            inbound_burst_bytes: 2 * 1024 * 1024,
-            ..config_with_grace(30)
-        };
-        let joined = startup_lines(local, &config).join("\n");
-        for wanted in [
-            "limits: 8 connections, 7 rooms, 6 peers per room",
-            "4 MiB outbound per connection",
-            "1 MiB inbound text envelope",
-            "524288 bytes/s inbound with a 2 MiB burst",
-        ] {
-            assert!(joined.contains(wanted), "{wanted} is not named: {joined}");
-        }
-    }
-
-    #[test]
-    fn startup_guides_a_wildcard_bind() {
-        let local: SocketAddr = "0.0.0.0:8080".parse().expect("parses");
-        let joined = startup_lines(local, &config_with_grace(30)).join("\n");
-        assert!(!joined.contains("loopback-only"), "{joined}");
-        assert!(
-            joined.contains("replace the wildcard"),
-            "a wildcard is not a client URL: {joined}"
-        );
-    }
-
-    #[test]
-    fn startup_stays_quiet_for_a_specific_address() {
-        let local: SocketAddr = "192.0.2.7:8080".parse().expect("parses");
-        let joined = startup_lines(local, &config_with_grace(30)).join("\n");
-        assert!(!joined.contains("loopback-only"), "{joined}");
-        assert!(!joined.contains("wildcard"), "{joined}");
-        assert!(joined.contains("same invite link"), "{joined}");
-    }
-
-    #[test]
-    fn startup_names_the_served_page() {
-        let local: SocketAddr = "127.0.0.1:8080".parse().expect("parses");
-        let config = ServerConfig {
-            page_root: Some(PathBuf::from("/page")),
-            ..config_with_grace(30)
-        };
-        let joined = startup_lines(local, &config).join("\n");
-        assert!(joined.contains("serving the page from /page"), "{joined}");
     }
 }

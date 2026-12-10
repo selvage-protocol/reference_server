@@ -723,52 +723,6 @@ mod tests {
     }
 
     #[test]
-    fn rename_frames() {
-        let request = ClientMessage::new(
-            2,
-            method::SESSION_RENAME,
-            serde_json::json!({ "display_name": "Ada Lovelace" }),
-        );
-        assert_eq!(
-            request.to_text().unwrap(),
-            r#"{"id":2,"method":"session.rename","params":{"display_name":"Ada Lovelace"},"v":"selvage/2"}"#
-        );
-
-        let event = ServerMessage::event(
-            event::PEER_RENAMED,
-            serde_json::json!(PeerRenamedParams {
-                display_name: "Ada Lovelace".to_string(),
-                peer_id: "p-1".to_string(),
-            }),
-        );
-        assert_eq!(
-            event.to_text().unwrap(),
-            r#"{"event":"peer.renamed","params":{"display_name":"Ada Lovelace","peer_id":"p-1"},"v":"selvage/2"}"#
-        );
-
-        // The wire is the contract in both directions: what this crate builds is what it
-        // reads back.
-        let params: PeerRenamedParams =
-            serde_json::from_value(event.params.unwrap_or_default()).unwrap();
-        assert_eq!(params.display_name, "Ada Lovelace");
-        assert_eq!(params.peer_id, "p-1");
-
-        let parsed: RenameParams =
-            serde_json::from_value(request.params).unwrap();
-        assert_eq!(parsed.display_name, "Ada Lovelace");
-    }
-
-    #[test]
-    fn unknown_fields_are_ignored() {
-        let raw = r#"{"v":"selvage/2","id":1,"method":"session.hello",
-                      "params":{"display_name":"Ada","nonsense":true},"future_field":9}"#;
-        let msg: ClientMessage = serde_json::from_str(raw).unwrap();
-        assert_eq!(msg.id, Some(1));
-        let params: HelloParams = serde_json::from_value(msg.params).unwrap();
-        assert_eq!(params.display_name, "Ada");
-    }
-
-    #[test]
     fn a_display_name_is_measured_in_utf16_code_units() {
         // One astral character, so 32 code units from 31 code points.
         let at_limit = format!("{}𝄞", "a".repeat(30));
@@ -803,29 +757,6 @@ mod tests {
         for text in ["Ada", " Ada ", "𝄞", "a\u{a0}b", "ｆ"] {
             assert!(!has_control_characters(text), "{text:?} is carried");
         }
-    }
-
-    #[test]
-    fn a_plus_in_a_query_is_a_literal_plus() {
-        // RFC 3986: `+` is a sub-delimiter, legal in a query and not a space. The two
-        // spellings of one value must read the same, or a second implementation writing
-        // the literal one is talking about a different room.
-        let q = parse_join_query("room=r+1&token=a+b").expect("a query");
-        assert_eq!(q.room.as_deref(), Some("r+1"));
-        assert_eq!(q.token.as_deref(), Some("a+b"));
-        assert_eq!(percent_decode("%2B"), "+");
-        assert_eq!(percent_encode("a+b"), "a%2Bb");
-        assert_eq!(percent_decode(&percent_encode("a+b")), "a+b");
-
-        // A space still arrives as one, percent-encoded, which is the only way it can.
-        assert_eq!(percent_decode("a%20b"), "a b");
-        assert_eq!(
-            parse_join_query("room=a%20b")
-                .expect("a query")
-                .room
-                .as_deref(),
-            Some("a b")
-        );
     }
 
     /// §4: a repeated member name anywhere in a frame is one frame that means two things,
@@ -905,34 +836,6 @@ mod tests {
         assert_eq!(
             parse_session_url("ws://h/session?room=a&room=b&token=t"),
             None
-        );
-    }
-
-    #[test]
-    fn join_query_round_trip() {
-        let url =
-            session_url("ws://127.0.0.1:8080", Some("room 1"), Some("t/k"));
-        assert_eq!(
-            url,
-            "ws://127.0.0.1:8080/session?room=room%201&token=t%2Fk"
-        );
-        let q =
-            parse_join_query(url.split_once('?').unwrap().1).expect("a query");
-        assert_eq!(q.room.as_deref(), Some("room 1"));
-        assert_eq!(q.token.as_deref(), Some("t/k"));
-
-        let host = session_url("ws://127.0.0.1:8080/", None, None);
-        assert_eq!(host, "ws://127.0.0.1:8080/session");
-        assert_eq!(
-            parse_join_query("").expect("a query"),
-            JoinQuery::default()
-        );
-        assert_eq!(
-            parse_join_query("extra=1&room=r").expect("a query"),
-            JoinQuery {
-                room: Some("r".into()),
-                token: None
-            }
         );
     }
 

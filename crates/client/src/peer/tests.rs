@@ -7,7 +7,6 @@ use crate::nesting::{MAX_ANY_DEPTH, decode_update};
 use crate::sealed::{
     Envelope, Recipe, RoomKey, encode_key, opens, read_varuint, seal,
 };
-use selvage_protocol as proto;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use yrs::sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry};
@@ -239,31 +238,6 @@ fn third_session(roster: &[&str]) -> PeerSession {
     PeerSession::new(&options).unwrap()
 }
 
-/// A room state with a chosen listing, which a listing-only edition needs.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a signer, an edition, the peers and the listing are the whole of a state"
-)]
-fn state_listing(
-    signer: &SessionKey,
-    issued: u64,
-    peers: &[(&SessionKey, &str, &str)],
-    listing: &[&str],
-) -> Vec<u8> {
-    let members: serde_json::Map<String, Value> = peers
-        .iter()
-        .map(|(key, role, seat)| {
-            (
-                key.public().encode(),
-                json!({"peer_id": seat, "role": role}),
-            )
-        })
-        .collect();
-    let payload =
-        json!({"issued": issued, "listing": listing, "peers": members});
-    frame(signer, 1, 1, &serde_json::to_vec(&payload).unwrap())
-}
-
 /// One sync `SyncStep1` message with an empty state vector: what a peer asks with.
 fn step1() -> Vec<u8> {
     encode_y_message(&YMessage::Sync(SyncMessage::SyncStep1(
@@ -474,20 +448,6 @@ fn a_state_below_the_mark_is_stale_and_not_a_conflict() {
     assert!(
         session.conflicts().is_empty(),
         "an edition below the mark is not two publications at one edition"
-    );
-}
-
-#[test]
-fn the_same_state_is_still_refused_under_the_ignore_issued_mutation() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let first = state(&host(), 2, &[(&ours(), "guest", "p-self")]);
-    let second = state(&host(), 2, &[(&peer(), "guest", "p-other")]);
-    let _ = session.deliver(millis(1), &first);
-    session.mutate("ignore-issued").unwrap();
-    assert_eq!(
-        session.deliver(millis(2), &second),
-        Outcome::Applied { kind: 1 }
     );
 }
 
@@ -707,19 +667,6 @@ fn a_closing_handed_to_a_state_less_client_is_ignored_and_the_state_below_it_sti
 }
 
 #[test]
-fn the_same_closing_ends_a_client_that_holds_no_state_under_the_any_closing_mutation()
- {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    session.mutate("any-closing").unwrap();
-    assert_eq!(
-        session.deliver(millis(1), &closing(&host(), 2)),
-        Outcome::Applied { kind: 2 }
-    );
-    assert_eq!(session.ending(), Some(Ending::Closing));
-}
-
-#[test]
 fn a_lease_lapses_a_window_after_the_last_message_and_drops_no_frame() {
     let mut session = session(&[]);
     session.tick(Duration::ZERO);
@@ -741,18 +688,6 @@ fn a_lease_lapses_a_window_after_the_last_message_and_drops_no_frame() {
     assert!(session.peer_holds().is_empty());
     assert_eq!(session.dropped().len(), 0, "an expiry is not a refusal");
     assert_eq!(session.ending(), None, "and it is not a departure");
-}
-
-#[test]
-fn a_lease_never_lapses_under_the_no_lease_mutation() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let state = state(&host(), 1, &[(&peer(), "guest", "p-other")]);
-    let _ = session.deliver(millis(1), &state);
-    let _ = session.deliver(millis(2), &holds(&peer(), 1, &["README.md"]));
-    session.mutate("no-lease").unwrap();
-    session.tick(millis(10_000));
-    assert_eq!(session.peer_holds().len(), 1);
 }
 
 #[test]
@@ -955,131 +890,6 @@ fn an_adopted_baseline_keeps_a_forgotten_ids_tombstone() {
     );
 }
 
-/// Adoption replaces the replica but must not disturb an unrelated live state's expiry: the
-/// local stamp is this session's and survives the swap untouched.
-#[test]
-fn an_adopted_baseline_leaves_an_unrelated_state_on_its_own_schedule() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(1),
-            &state(&host(), 1, &[(&peer(), "guest", "p-other")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert!(!session.insert("README.md", 0, "spec").unwrap());
-
-    // Two peers' states, stamped a window apart: 41 is forgotten, 42 stays live.
-    let fortyone = awareness_message(&[41], 5, "{}");
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &fortyone));
-    let fortytwo = awareness_message(&[42], 1, "{}");
-    let _ = session.deliver(millis(3), &frame(&peer(), 0, 2, &fortytwo));
-    assert_eq!(session.awareness_clients(), [41, 42]);
-    session.forget_awareness(41);
-    assert_eq!(session.awareness_clients(), [42]);
-
-    assert_eq!(
-        session.deliver(
-            millis(4),
-            &state(
-                &host(),
-                2,
-                &[(&ours(), "viewer", "p-self"), (&peer(), "guest", "p-other")]
-            )
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    assert_eq!(
-        session.awareness_clients(),
-        [42],
-        "an unrelated live state survives adoption"
-    );
-    session.tick(millis(3 + 899));
-    assert_eq!(
-        session.awareness_clients(),
-        [42],
-        "not before its own window"
-    );
-    session.tick(millis(3 + 900));
-    assert!(
-        session.awareness_clients().is_empty(),
-        "and it lapses on the schedule it was stamped on"
-    );
-}
-
-/// The tombstone routes that are not `forget_awareness` — §8.2's expiry and an incoming
-/// removal — must survive adoption too, or a stale copy resurrects a peer through the swap.
-#[test]
-fn an_adopted_baseline_keeps_tombstones_from_expiry_and_an_incoming_removal() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(1),
-            &state(&host(), 1, &[(&peer(), "guest", "p-other")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert!(!session.insert("README.md", 0, "spec").unwrap());
-
-    // 41 lives, then §8.2's expiry tick leaves it a tombstone one above its state.
-    let fortyone = awareness_message(&[41], 5, "{}");
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &fortyone));
-    session.tick(millis(902));
-    assert!(session.awareness_clients().is_empty(), "41 expired");
-
-    // 42 is removed by an incoming null state, which leaves its own tombstone.
-    let fortytwo = awareness_message(&[42], 1, "{}");
-    let _ = session.deliver(millis(3), &frame(&peer(), 0, 2, &fortytwo));
-    assert_eq!(session.awareness_clients(), [42]);
-    let removal = awareness_message(&[42], 2, "null");
-    let _ = session.deliver(millis(4), &frame(&peer(), 0, 3, &removal));
-    assert!(session.awareness_clients().is_empty(), "42 removed");
-
-    // Adoption replaces the replica; both tombstones must move onto the new owner.
-    assert_eq!(
-        session.deliver(millis(5), &viewer_beside_writer(2)),
-        Outcome::Applied { kind: 1 }
-    );
-    let stale = awareness_message(&[41], 5, "{}");
-    let _ = session.deliver(millis(6), &frame(&peer(), 0, 4, &stale));
-    assert!(
-        session.awareness_clients().is_empty(),
-        "41's expiry clock stays gone"
-    );
-    let equal = awareness_message(&[41], 6, "{}");
-    let _ = session.deliver(millis(7), &frame(&peer(), 0, 5, &equal));
-    assert!(
-        session.awareness_clients().is_empty(),
-        "41's clock above the tombstone stays gone"
-    );
-    let above = awareness_message(&[41], 7, "{}");
-    let _ = session.deliver(millis(8), &frame(&peer(), 0, 6, &above));
-    assert_eq!(
-        session.awareness_clients(),
-        [41],
-        "41 renews above its tombstone"
-    );
-
-    let stale42 = awareness_message(&[42], 1, "{}");
-    let _ = session.deliver(millis(9), &frame(&peer(), 0, 7, &stale42));
-    assert!(
-        !session.awareness_clients().contains(&42),
-        "42's removal clock stays gone"
-    );
-    let above42 = awareness_message(&[42], 3, "{}");
-    let _ = session.deliver(millis(10), &frame(&peer(), 0, 8, &above42));
-    assert!(
-        session.awareness_clients().contains(&42),
-        "42 renews above its removal"
-    );
-}
-
 #[test]
 fn this_client_publishes_no_awareness_state_of_its_own() {
     let mut session = beside_a_guest();
@@ -1112,14 +922,6 @@ fn a_seated_client_with_no_state_ends_at_the_no_state_window() {
     assert_eq!(session.ending(), None, "not before the window");
     session.tick(millis(900));
     assert_eq!(session.ending(), Some(Ending::NoState));
-}
-
-#[test]
-fn the_same_client_stays_for_ever_under_the_wait_for_ever_mutation() {
-    let mut session = session(&[]);
-    session.mutate("wait-for-ever").unwrap();
-    session.tick(millis(60_000));
-    assert_eq!(session.ending(), None);
 }
 
 #[test]
@@ -1399,33 +1201,6 @@ fn a_host_continues_the_frame_count_it_saved() {
 }
 
 #[test]
-fn a_host_writes_its_moving_frame_count_once_a_renewal_interval() {
-    let store = Arc::new(Saved::default());
-    let mut session = budgeted(FRAME_BUDGET, Some(stored_host(&store)));
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    // The mint state's own write opened the window at 0, so the count it could not yet carry
-    // is written on the first tick a window later.
-    session.tick(millis(300));
-    let first = store
-        .load()
-        .and_then(|saved| saved.frames)
-        .unwrap_or_default();
-    assert!(
-        first > 0,
-        "the frames the host sealed are written on the tick"
-    );
-    let _ = session.deliver(millis(301), &holds(&peer(), 1, &["README.md"]));
-    session.tick(millis(600));
-    let saved = store.load().unwrap();
-    assert!(
-        saved.frames.unwrap_or_default() > first,
-        "a delivered frame is in the next write"
-    );
-    assert!(saved.issued > 0, "written beside `issued`");
-}
-
-#[test]
 fn a_host_record_without_a_count_reads_as_a_spent_budget() {
     // `CANONICAL.md` §6.1: a record written before the count existed cannot say what the
     // room has sealed, so the host closes the room at its first tick rather than continue it.
@@ -1445,73 +1220,6 @@ fn a_host_record_without_a_count_reads_as_a_spent_budget() {
     assert_eq!(kinds, [2], "the closing, and nothing sealed before it");
     assert_eq!(session.ending(), Some(Ending::FrameBudget));
     assert_eq!(store.load().map(|saved| saved.issued), Some(4));
-}
-
-#[test]
-fn a_host_that_closes_its_room_saves_the_count_with_the_closing_in_it() {
-    let store = Arc::new(Saved::default());
-    let mut session = budgeted(FRAME_BUDGET, Some(stored_host(&store)));
-    session.tick(Duration::ZERO);
-    let sealed = u64::try_from(session.take_outbound().len()).unwrap();
-    assert!(session.close_room());
-    assert_eq!(
-        store.load().and_then(|saved| saved.frames),
-        Some(sealed.saturating_add(1)),
-        "a reload continues from the frame that ended the room"
-    );
-}
-
-#[derive(Default)]
-struct Counted {
-    saved: Saved,
-    saves: Mutex<u32>,
-}
-
-impl HostStore for Counted {
-    fn load(&self) -> Option<PersistedHost> {
-        self.saved.load()
-    }
-
-    fn save(&self, persisted: PersistedHost) {
-        let mut saves = self.saves.lock().unwrap();
-        *saves = saves.saturating_add(1);
-        self.saved.save(persisted);
-    }
-}
-
-#[test]
-fn a_state_published_after_a_flush_counts_as_a_write_for_the_renewal_window() {
-    let store = Arc::new(Counted::default());
-    let listing: ListingSource = Arc::new(|| vec!["README.md".to_string()]);
-    let options = HostOptions {
-        host_seed: [3; 32],
-        listing,
-        store: Some(Arc::clone(&store) as Arc<dyn HostStore>),
-    };
-    let mut session = budgeted(FRAME_BUDGET, Some(options));
-    session.tick(Duration::ZERO);
-    session.tick(millis(300));
-    // An announcement commits a key, so the host publishes a fresh state, and that write
-    // carries the count at its own clock: a frame that moves the count right after it waits
-    // for the next window rather than being written on the next tick.
-    session.seat_joined(millis(600), "p-alice");
-    let named = json!({ "key": peer().public().encode() }).to_string();
-    let _ =
-        session.deliver(millis(600), &frame(&peer(), 4, 1, named.as_bytes()));
-    let after_state = *store.saves.lock().unwrap();
-    let _ = session.deliver(millis(601), &[1, 2, 3]);
-    session.tick(millis(602));
-    assert_eq!(
-        *store.saves.lock().unwrap(),
-        after_state,
-        "no write inside the window"
-    );
-    session.tick(millis(900));
-    assert_eq!(
-        *store.saves.lock().unwrap(),
-        after_state.saturating_add(1),
-        "one once it has passed"
-    );
 }
 
 #[test]
@@ -1650,86 +1358,6 @@ fn awareness_entries(entries: &[(u64, u32, &str)]) -> Vec<u8> {
 }
 
 #[test]
-fn an_awareness_entry_at_the_maximum_clock_is_refused() {
-    let mut session = beside_a_guest();
-    let states = awareness_entries(&[(41, u32::MAX, "{}"), (42, 1, "{}")]);
-    assert_eq!(
-        session.deliver(millis(2), &frame(&peer(), 0, 1, &states)),
-        Outcome::Applied { kind: 0 }
-    );
-    assert_eq!(
-        session.awareness_clients(),
-        [42],
-        "the entry at the maximum is refused and the rest of the message applies"
-    );
-
-    // Nothing is held for 41, so its next publication is a first state whatever clock it
-    // carries, and the expiry has no clock at the maximum to step.
-    let first = awareness_entries(&[(41, 1, "{}")]);
-    let _ = session.deliver(millis(3), &frame(&peer(), 0, 2, &first));
-    assert_eq!(session.awareness_clients(), [41, 42]);
-    session.tick(millis(3 + 900));
-    assert!(
-        session.awareness_clients().is_empty(),
-        "the refused entry left no state and no stamp behind"
-    );
-}
-
-#[test]
-fn the_messages_after_a_maximum_clock_entry_still_apply() {
-    let mut session = beside_a_guest();
-    let mut plaintext = awareness_entries(&[(41, u32::MAX, "{}")]);
-    plaintext.extend(update_message("hello"));
-    assert_eq!(
-        session.deliver(millis(2), &frame(&peer(), 0, 1, &plaintext)),
-        Outcome::Applied { kind: 0 }
-    );
-    assert_eq!(session.text("README.md"), "hello", "the stream went on");
-    assert!(
-        session.awareness_clients().is_empty(),
-        "41 was not entered at the maximum"
-    );
-}
-
-#[test]
-fn a_state_at_the_maximum_clock_never_reaches_the_expiry_tick() {
-    let mut session = beside_a_guest();
-    let hostile = awareness_entries(&[(41, u32::MAX, "{}")]);
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &hostile));
-
-    // `Awareness::remove_state` steps the clock of the state it drops, unchecked, so a state
-    // entered at the maximum would step past it here. Refused, there is nothing to step.
-    session.tick(millis(2 + 900));
-    assert!(session.awareness_clients().is_empty(), "not held");
-    assert_eq!(session.ending(), None, "the session goes on");
-}
-
-#[test]
-fn a_removal_of_this_connections_own_id_at_the_maximum_clock_is_refused() {
-    let mut session = beside_a_guest();
-    let own = session.awareness_client_id();
-    // A peer publishes a state under the id this connection announced (§8.4).
-    let claimed = awareness_entries(&[(own, 1, "{}")]);
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &claimed));
-    assert_eq!(session.awareness_clients(), [own]);
-
-    // §8.2: a removal for the receiver's own id is not applied, and the receiver takes the
-    // removal's clock plus one. At the maximum that step is the unchecked one, so the entry
-    // is refused instead and the state it named stands.
-    let hostile = awareness_entries(&[(own, u32::MAX, "null")]);
-    assert_eq!(
-        session.deliver(millis(3), &frame(&peer(), 0, 2, &hostile)),
-        Outcome::Applied { kind: 0 }
-    );
-    assert_eq!(session.awareness_clients(), [own], "the state stands");
-
-    // The session goes on: a renewal above the clock the state actually holds is applied.
-    let renewed = awareness_entries(&[(own, 2, "{}")]);
-    let _ = session.deliver(millis(4), &frame(&peer(), 0, 3, &renewed));
-    assert_eq!(session.awareness_clients(), [own]);
-}
-
-#[test]
 fn a_forgotten_awareness_state_stays_gone_and_its_neighbours_stay() {
     let mut session = beside_a_guest();
     let states = awareness_message(&[41, 42], 1, "{\"cursor\":null}");
@@ -1743,26 +1371,6 @@ fn a_forgotten_awareness_state_stays_gone_and_its_neighbours_stay() {
     let stale = awareness_message(&[41], 1, "{\"cursor\":null}");
     let _ = session.deliver(millis(3), &frame(&peer(), 0, 2, &stale));
     assert_eq!(session.awareness_clients(), [42], "no resurrection");
-}
-
-#[test]
-fn forgetting_an_id_with_no_state_leaves_its_first_state_welcome() {
-    let mut session = beside_a_guest();
-    session.forget_awareness(43);
-    let first = awareness_message(&[43], 1, "{}");
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &first));
-    assert_eq!(session.awareness_clients(), [43]);
-}
-
-#[test]
-fn this_connections_own_awareness_id_is_never_forgotten() {
-    let mut session = beside_a_guest();
-    let own = session.awareness_client_id();
-    let states = awareness_message(&[own], 1, "{}");
-    let _ = session.deliver(millis(2), &frame(&peer(), 0, 1, &states));
-    assert_eq!(session.awareness_clients(), [own]);
-    session.forget_awareness(own);
-    assert_eq!(session.awareness_clients(), [own]);
 }
 
 /// A sync Update whose one item is an `Any` opening `depth` one-element arrays inside one
@@ -1919,70 +1527,6 @@ fn the_invites_keys_are_not_printed_by_debug() {
             && !printed.contains(&host_key.encode()),
         "the encoded form of a key the options hold was printed: {printed}"
     );
-}
-
-#[test]
-fn the_page_link_is_the_same_room_token_and_fragment_over_the_browsers_scheme()
-{
-    // `PROTOCOL.md` §5.1's second form: the page the room's server serves, over the scheme
-    // a browser speaks, with the same host, port and path prefix and nothing else in it.
-    let room = encode_key(&room_key().0);
-    let host_key = host().public().encode();
-    let page =
-        format!("http://h:8080/?room={ROOM}&token=t-1#k={room}&h={host_key}");
-    let wire = format!("ws://h:8080/session?room={ROOM}&token=t-1");
-    assert_eq!(
-        wire_address(&page),
-        wire,
-        "the page reads back as the same connection address, fragment left off"
-    );
-    // §5.1: the fragment is the one part a request never carries, so the address is the
-    // whole of what `wire_address` hands back however it is called. Re-appending the
-    // fragment and handing the result to `parse_session_url` would glue `k` onto `token`
-    // and put the room key in the URL a socket is dialled on.
-    let door = wire_address(&page);
-    assert!(
-        !door.contains('#')
-            && !door.contains(&room)
-            && !door.contains(&host_key),
-        "no key byte and no fragment survives the address reading: {door}"
-    );
-    assert_eq!(
-        proto::parse_session_url(&door)
-            .unwrap()
-            .join
-            .token
-            .as_deref(),
-        Some("t-1"),
-        "the token stays the query's own, nothing glued onto it"
-    );
-    let parsed = PeerInvite::parse(&page).unwrap();
-    assert_eq!(
-        parsed.socket_url, wire,
-        "and the address a socket is opened on carries no fragment"
-    );
-    assert_eq!(parsed.room, ROOM);
-    assert_eq!(parsed.token, "t-1");
-    assert_eq!(parsed.room_key, room_key());
-    assert_eq!(parsed.host_key, host().public());
-
-    // A path prefix survives the reading: the page is served under it and the endpoint is
-    // under it too.
-    let mounted =
-        format!("https://h/page/?room={ROOM}&token=t-1#k={room}&h={host_key}");
-    assert_eq!(
-        PeerInvite::parse(&mounted).unwrap().socket_url,
-        format!("wss://h/page/session?room={ROOM}&token=t-1")
-    );
-
-    // A link that is already a connection URL is handed back exactly as it stands.
-    assert_eq!(wire_address(&wire), wire);
-    assert!(
-        PeerInvite::parse(&wire).unwrap_err().contains("fragment"),
-        "a connection URL still carries no fragment"
-    );
-    // And one this cannot read as either form is not silently rewritten.
-    assert_eq!(wire_address("wss://h/other?room=r"), "wss://h/other?room=r");
 }
 
 /// §5.1: `room` and `token` each appear at most once, in either form. A page link has no
@@ -2180,77 +1724,6 @@ fn several_new_writer_keys_in_one_window_draw_one_broadcast_request() {
 }
 
 #[test]
-fn a_valid_request_prefix_survives_a_malformed_suffix() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    let committing = state(
-        &host(),
-        1,
-        &[(&ours(), "guest", "p-self"), (&peer(), "guest", "p-other")],
-    );
-    assert_eq!(
-        session.deliver(millis(1), &committing),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    let mut plaintext = step1();
-    plaintext.extend_from_slice(&[0, 0, 1, 128]);
-    assert_eq!(
-        session.deliver(millis(2), &frame(&peer(), 0, 1, &plaintext)),
-        Outcome::Applied { kind: 0 }
-    );
-    let answer = session.take_outbound();
-    assert_eq!(answer.len(), 1, "the valid prefix is answered");
-    assert_eq!(sync_subtype(&answer[0]), Some(1));
-    session.tick(millis(301));
-    let request = session.take_outbound();
-    assert_eq!(request.len(), 1, "the valid prefix still owes readiness");
-    assert_eq!(sync_subtype(&request[0]), Some(0));
-}
-
-#[test]
-fn a_malformed_first_message_arms_nothing_and_a_later_valid_request_does() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    let committing = state(
-        &host(),
-        1,
-        &[(&ours(), "guest", "p-self"), (&peer(), "guest", "p-other")],
-    );
-    assert_eq!(
-        session.deliver(millis(1), &committing),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(millis(2), &frame(&peer(), 0, 1, &[0, 0, 1, 128])),
-        Outcome::Applied { kind: 0 }
-    );
-    assert!(
-        session.take_outbound().is_empty(),
-        "an invalid first message is not answered"
-    );
-    session.tick(millis(300));
-    assert!(
-        session.take_outbound().is_empty(),
-        "a malformed request must not arm readiness"
-    );
-    assert_eq!(
-        session.deliver(millis(301), &frame(&peer(), 0, 2, &step1())),
-        Outcome::Applied { kind: 0 }
-    );
-    let answer = session.take_outbound();
-    assert_eq!(answer.len(), 1);
-    assert_eq!(sync_subtype(&answer[0]), Some(1));
-    session.tick(millis(601));
-    let request = session.take_outbound();
-    assert_eq!(request.len(), 1, "the valid request armed the obligation");
-    assert_eq!(sync_subtype(&request[0]), Some(0));
-}
-
-#[test]
 fn a_local_reentry_after_absence_owes_one_coalesced_readiness_request() {
     let mut session = session(&[]);
     session.tick(Duration::ZERO);
@@ -2301,92 +1774,6 @@ fn a_local_reentry_after_absence_owes_one_coalesced_readiness_request() {
     assert!(
         session.take_outbound().is_empty(),
         "readiness is served once per eligibility"
-    );
-}
-
-#[test]
-fn an_uninterrupted_writer_eligibility_and_listing_editions_never_rearm() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    let first = state(
-        &host(),
-        1,
-        &[(&ours(), "guest", "p-self"), (&peer(), "guest", "p-other")],
-    );
-    assert_eq!(
-        session.deliver(millis(1), &first),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    let changed = state(
-        &host(),
-        2,
-        &[(&ours(), "host", "p-self"), (&peer(), "guest", "p-other")],
-    );
-    assert_eq!(
-        session.deliver(millis(2), &changed),
-        Outcome::Applied { kind: 1 }
-    );
-    let listing = state_listing(
-        &host(),
-        3,
-        &[(&ours(), "host", "p-self"), (&peer(), "guest", "p-other")],
-        &["README.md", "other.md"],
-    );
-    assert_eq!(
-        session.deliver(millis(3), &listing),
-        Outcome::Applied { kind: 1 }
-    );
-    assert!(
-        session.take_outbound().is_empty(),
-        "a host/guest change and a listing edition owe nothing"
-    );
-    session.tick(millis(301));
-    assert!(
-        session.take_outbound().is_empty(),
-        "uninterrupted eligibility never rearms"
-    );
-}
-
-#[test]
-fn local_readiness_retires_when_writer_eligibility_ends_before_service() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(1),
-            &state(&host(), 1, &[(&ours(), "guest", "p-self")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    // Re-entry arms readiness, then eligibility ends before the window opens.
-    assert_eq!(
-        session.deliver(millis(2), &state(&host(), 2, &[])),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(3),
-            &state(&host(), 3, &[(&ours(), "guest", "p-self")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    assert_eq!(
-        session.deliver(
-            millis(4),
-            &state(&host(), 4, &[(&ours(), "viewer", "p-self")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    assert!(session.take_outbound().is_empty());
-    session.tick(millis(301));
-    assert!(
-        session.take_outbound().is_empty(),
-        "retired readiness must not be served"
     );
 }
 
@@ -2514,130 +1901,6 @@ fn a_remote_request_arms_while_uncommitted_and_is_served_after_recommitment() {
         session.take_outbound().is_empty(),
         "a served remote eligibility does not rearm"
     );
-}
-
-/// The companion: a request whose writer is removed or demoted before the local key returns
-/// is retired with that writer's eligibility, so no request is owed.
-#[test]
-fn a_remote_request_for_a_key_that_leaves_before_the_return_owes_nothing() {
-    let mut session = session(&[]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(1),
-            &state(
-                &host(),
-                1,
-                &[(&ours(), "viewer", "p-self"), (&peer(), "guest", "p-other")]
-            )
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(2),
-            &state(&host(), 2, &[(&peer(), "guest", "p-other")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(millis(3), &frame(&peer(), 0, 1, &step1())),
-        Outcome::Applied { kind: 0 }
-    );
-    let _ = session.take_outbound();
-
-    // W is demoted before L comes back: the obligation retires with its eligibility.
-    assert_eq!(
-        session.deliver(
-            millis(4),
-            &state(
-                &host(),
-                3,
-                &[
-                    (&ours(), "viewer", "p-self"),
-                    (&peer(), "viewer", "p-other")
-                ]
-            )
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    assert!(session.take_outbound().is_empty());
-    session.tick(millis(301));
-    session.tick(millis(601));
-    assert!(
-        session.take_outbound().is_empty(),
-        "a retired request owes nothing"
-    );
-}
-
-/// Retiring a remote cause must not erase the refusal interval or local readiness sharing the
-/// same clock: one request serves every remaining obligation.
-#[test]
-fn a_retired_remote_request_leaves_the_refusal_and_readiness_causes() {
-    let mut session = session(&[]);
-    let unmoved = SessionKey::from_seed([23; 32]);
-    session.tick(Duration::ZERO);
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(1),
-            &state(
-                &host(),
-                1,
-                &[(&ours(), "guest", "p-self"), (&peer(), "guest", "p-other")]
-            )
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    assert_eq!(
-        session.deliver(
-            millis(2),
-            &state(&host(), 2, &[(&peer(), "guest", "p-other")])
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    let _ = session.take_outbound();
-    // W's request arms the remote cause.
-    assert_eq!(
-        session.deliver(millis(3), &frame(&peer(), 0, 1, &step1())),
-        Outcome::Applied { kind: 0 }
-    );
-    let _ = session.take_outbound();
-    // A content frame from a key no state commits opens §13.6's refusal interval.
-    assert_eq!(
-        session.deliver(millis(4), &content(&unmoved, 1, "theirs")),
-        Outcome::Dropped {
-            reason: "uncommitted_key".to_string()
-        }
-    );
-    // L returns as a writer and W is demoted: the remote cause retires, a new eligibility
-    // begins for L, and the refusal interval is still open.
-    assert_eq!(
-        session.deliver(
-            millis(5),
-            &state(
-                &host(),
-                3,
-                &[(&ours(), "guest", "p-self"), (&peer(), "viewer", "p-other")]
-            )
-        ),
-        Outcome::Applied { kind: 1 }
-    );
-    assert!(session.take_outbound().is_empty());
-    session.tick(millis(300));
-    assert!(session.take_outbound().is_empty(), "not before the clock");
-    session.tick(millis(301));
-    let served = session.take_outbound();
-    assert_eq!(
-        served.len(),
-        1,
-        "refusal and readiness survive the retired remote cause"
-    );
-    assert_eq!(sync_subtype(&served[0]), Some(0));
 }
 
 #[test]

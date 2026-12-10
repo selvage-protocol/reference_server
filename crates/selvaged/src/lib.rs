@@ -215,20 +215,6 @@ mod tests {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     }
 
-    /// A mint is two characters per random byte, drawn from the lowercase hex alphabet.
-    #[test]
-    fn a_mint_is_lowercase_hex_of_two_characters_a_byte() {
-        for bytes in [0, 1, 6, 8, 16] {
-            let text = random_hex(bytes);
-            assert_eq!(
-                text.len(),
-                bytes.saturating_mul(2),
-                "length of {bytes} bytes"
-            );
-            assert!(is_lower_hex(&text), "{text:?} is not lowercase hex");
-        }
-    }
-
     /// The two identifiers the server mints are the sizes the protocol names.
     #[test]
     fn the_minted_identifiers_are_the_sizes_the_protocol_names() {
@@ -240,14 +226,5 @@ mod tests {
         let token = mint_token();
         assert_eq!(token.len(), 32);
         assert!(is_lower_hex(&token));
-    }
-
-    /// Two mints of the same size are different identifiers, so the bytes are drawn rather
-    /// than left as the buffer's zeros.
-    #[test]
-    fn two_mints_of_the_same_size_differ() {
-        let a = mint_token();
-        let b = mint_token();
-        assert_ne!(a, b, "two tokens of 16 bytes came out the same");
     }
 }

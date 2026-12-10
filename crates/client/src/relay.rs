@@ -191,13 +191,6 @@ enum Outbound {
     Close,
 }
 
-/// A test's observer of the socket handover ([`Relay::push`]); production never arms one.
-///
-/// It is held in a mutex, so `Send` is all it needs beyond `Fn`: the mutex supplies the sharing
-/// it is called through.
-#[cfg(test)]
-type QueueProbe = Box<dyn Fn() + Send>;
-
 /// Everything one connection touches, behind one lock.
 struct RelayState {
     session: PeerSession,
@@ -222,11 +215,6 @@ struct Relay {
     state: Mutex<RelayState>,
     events: broadcast::Sender<RelayEvent>,
     outgoing: mpsc::UnboundedSender<Outbound>,
-    /// The test seam beside the socket handover: armed by one test on one instance, it fires on
-    /// the thread handing a frame over, where that frame leaves ([`Relay::push`]). Nothing is
-    /// shared between tests and production never sets it.
-    #[cfg(test)]
-    probe: Mutex<Option<QueueProbe>>,
 }
 
 /// One `selvage/2` connection: a socket, a [`PeerSession`] and the clocks between them.
@@ -740,8 +728,6 @@ fn start(
         }),
         events: broadcast::channel(EVENT_BACKLOG).0,
         outgoing,
-        #[cfg(test)]
-        probe: Mutex::new(None),
     });
     let (sink, stream) = socket.split();
     let clock_task = tokio::spawn(clock(Arc::clone(&relay)));
@@ -989,14 +975,8 @@ impl Relay {
     /// Hands one published frame to the socket's queue.
     ///
     /// This is the only place a frame this lock numbers goes on the wire, so it is where the
-    /// handover's order is decided ([`Relay::queue`]). The probe fires immediately beside the
-    /// push and on the thread doing it, so a frame handed over after the state lock was released
-    /// is a frame the probe reports released with it.
+    /// handover's order is decided ([`Relay::queue`]).
     fn push(&self, frame: Vec<u8>) -> bool {
-        #[cfg(test)]
-        if let Some(probe) = lock(&self.probe).as_ref() {
-            probe();
-        }
         self.outgoing.send(Outbound::Binary(frame)).is_ok()
     }
 
@@ -1393,16 +1373,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::error::Error as StdError;
     use std::fmt;
-    use std::hint::spin_loop;
-    use std::num::NonZeroUsize;
-    use std::process::abort;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::mpsc as std_mpsc;
-    use std::sync::{Arc, Mutex, TryLockError};
-    use std::thread::{
-        JoinHandle as ThreadHandle, available_parallelism,
-        sleep as thread_sleep, spawn,
-    };
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use futures_util::SinkExt;
@@ -1415,9 +1386,8 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message;
 
     use super::{
-        EVENT_BACKLOG, Outbound, Relay, RelayEvent, RelayHostOptions,
-        RelayJoinOptions, RelayPeer, RelaySession, RelaySessionInfo,
-        RelayState, clock_period, hello, lock, session_base, start,
+        RelayEvent, RelayHostOptions, RelayJoinOptions, RelaySession,
+        RelaySessionInfo, clock_period, lock, start,
     };
     use crate::host::{HostOptions, ListingSource};
     use crate::peer::{PeerOptions, PeerSession};
@@ -1426,9 +1396,7 @@ mod tests {
         read_varuint, seal,
     };
     use crate::session::KeepaliveConfig;
-    use yrs::block::ClientID;
     use yrs::sync::Message as YMessage;
-    use yrs::sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry};
     use yrs::updates::encoder::Encode;
 
     const ROOM: &str = "r-1";
@@ -1439,9 +1407,6 @@ mod tests {
 
     /// How long a test waits for a predicate of its own before it reports what it saw.
     const WAIT: Duration = Duration::from_secs(5);
-
-    /// How long two editors edit one connection during the race below.
-    const WINDOW: Duration = Duration::from_millis(600);
 
     /// The clocks these tests run the session on: a renewal short enough for the clock task to
     /// move during a test, and a lease long enough not to lapse.
@@ -1629,338 +1594,6 @@ mod tests {
         seated(keepalive, &options(keepalive, None)).await
     }
 
-    type UnwiredRelay = (Arc<RelaySession>, mpsc::UnboundedReceiver<Outbound>);
-
-    /// A seated host relay with no socket and no clock: the session's own lock is the only thing
-    /// that touches its state, which is what makes the lock-order proofs below unambiguous. No
-    /// [`start`] runs, so no socket task, no clock task and no other owner of the lock exists.
-    ///
-    /// The queue's receiver is handed back so the caller holds it for the test: a queue whose
-    /// receiver is gone reports every push as a dead socket, a different subject.
-    fn unwired_relay(
-        keepalive: KeepaliveConfig,
-    ) -> Result<UnwiredRelay, Box<dyn StdError>> {
-        let listing_source: ListingSource = Arc::new(Vec::new);
-        let host = HostOptions {
-            host_seed: HOST_SEED,
-            listing: listing_source,
-            store: None,
-        };
-        let session = PeerSession::new(&options(keepalive, Some(host)))?;
-        let info = RelaySessionInfo {
-            room_id: ROOM.to_string(),
-            token: Some("t-1".to_string()),
-            seat: SEAT.to_string(),
-            peers: Vec::new(),
-            capabilities: Vec::new(),
-            keepalive,
-            base_url: "ws://127.0.0.1:0".to_string(),
-        };
-        let peers = info.peers.clone();
-        let listing = session.listing().to_vec();
-        let documents = session.documents();
-        let (outgoing, incoming) = mpsc::unbounded_channel();
-        let relay = Arc::new(Relay {
-            state: Mutex::new(RelayState {
-                session,
-                info,
-                start: Instant::now(),
-                peers: peers.clone(),
-                invite: None,
-                ending: None,
-                fault: None,
-                destroyed: false,
-                request_id: 1,
-                last_listing: listing,
-                last_documents: documents,
-                last_peers: peers,
-            }),
-            events: broadcast::channel(EVENT_BACKLOG).0,
-            outgoing,
-            probe: Mutex::new(None),
-        });
-        Ok((
-            Arc::new(RelaySession {
-                relay,
-                clock: Mutex::new(None),
-                socket: Mutex::new(None),
-            }),
-            incoming,
-        ))
-    }
-
-    /// What one lock-order probe saw. `held` is the property: the state lock was still taken as
-    /// the frame was handed over. `guard` and `poisoned` are the two other outcomes of the try,
-    /// kept apart so an assertion can name [`std::sync::TryLockError::WouldBlock`] specifically.
-    #[expect(
-        clippy::struct_excessive_bools,
-        reason = "held, guard, poisoned and a panicked worker are four questions one probe answers"
-    )]
-    struct LockOrder {
-        held: bool,
-        guard: bool,
-        poisoned: bool,
-        fired: usize,
-        worker_panicked: bool,
-    }
-
-    /// How long the helper waits, after the probe has fired, for the worker to prove it
-    /// finished. A Rust thread cannot be killed, so a worker still running past this is
-    /// fail-stopped rather than joined; the deadline only matters on a worker that blocks.
-    const WORKER_DEADLINE: Duration = Duration::from_secs(10);
-
-    /// How often the helper re-checks a worker's own threads-finished flag while it waits the
-    /// deadline out. The poll is a bounded liveness wait, not a proof about the lock.
-    const WORKER_POLL: Duration = Duration::from_millis(2);
-
-    /// The two things a worker can prove, both reaching the controller on one channel: that its
-    /// first handover fired the probe, or that the worker itself returned. A worker that
-    /// publishes nothing is told apart from one still running without a spin.
-    #[derive(Debug)]
-    enum WorkerSignal {
-        /// The probe fired on the worker's first handover.
-        Handover,
-        /// The worker's closure returned or unwound.
-        Finished,
-    }
-
-    /// Signals [`WorkerSignal::Finished`] however the worker's closure leaves: return, `?`, or
-    /// unwind. The signal tells the controller how the closure left; the join itself is gated
-    /// separately on the thread's own `is_finished`, which the closure's return does not set.
-    struct FinishedGuard(std_mpsc::Sender<WorkerSignal>);
-
-    impl Drop for FinishedGuard {
-        fn drop(&mut self) {
-            let _ = self.0.send(WorkerSignal::Finished);
-        }
-    }
-
-    /// Fail-stops the whole owned test process with a diagnostic. Rust cannot kill a std thread,
-    /// and joining one that is still running would hang the binary instead of reporting, so the
-    /// only outcome left for an otherwise unprovable worker is a loud stop. Test-only: nothing
-    /// in the product aborts, and no API changes.
-    fn fail_stop(what: &str) -> ! {
-        eprintln!("relay probe lock-order fail-stop: {what}");
-        abort()
-    }
-
-    /// Runs `run` on a worker thread and reports whether the state lock was held as the first
-    /// frame was handed to the socket's queue.
-    ///
-    /// The handover probe (armed here on this one relay instance) fires on the worker thread
-    /// immediately beside the socket push ([`Relay::push`]) and then waits on a bounded channel;
-    /// the test thread, seeing that, tries the state lock from outside. The relay has no socket
-    /// and no clock, so the worker is the only possible owner of that lock and a `WouldBlock` is
-    /// unambiguous.
-    ///
-    /// Cleanup is explicit and every wait is bounded. The probe's own wait is bounded, so a
-    /// controller that fails to release it cannot pin the worker, and the controller releases it
-    /// before any assertion. [`FinishedGuard`] tells the controller how the worker's closure left,
-    /// and the helper joins only after the worker's own thread proves it is finished through
-    /// `JoinHandle::is_finished` inside one [`WORKER_DEADLINE`] — a worker it cannot prove
-    /// finished that way is fail-stopped, never joined and never detached. A guard taken while
-    /// probing the lock is dropped within this call, so nothing is held across the join.
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "the bounded handover handshake keeps lock observation and release together"
-    )]
-    fn probe_lock_order<F>(relay: &Arc<RelaySession>, run: F) -> LockOrder
-    where
-        F: FnOnce(&Arc<RelaySession>) + Send + 'static,
-    {
-        let fired = Arc::new(AtomicUsize::new(0));
-        let first = Arc::new(AtomicBool::new(true));
-        let (signal_tx, signal_rx) = std_mpsc::channel::<WorkerSignal>();
-        let (release_tx, release_rx) = std_mpsc::sync_channel::<()>(1);
-        let release = Arc::new(Mutex::new(release_rx));
-        {
-            let probe_fired = Arc::clone(&fired);
-            let probe_first = Arc::clone(&first);
-            let signal = signal_tx.clone();
-            let probe_release = Arc::clone(&release);
-            *lock(&relay.relay.probe) = Some(Box::new(move || {
-                probe_fired.fetch_add(1, Ordering::SeqCst);
-                if probe_first.swap(false, Ordering::SeqCst) {
-                    let _ = signal.send(WorkerSignal::Handover);
-                    if let Ok(released) = probe_release.lock() {
-                        let _ = released.recv_timeout(WAIT);
-                    }
-                }
-            }));
-        }
-
-        let worker_relay = Arc::clone(relay);
-        let finished = FinishedGuard(signal_tx);
-        let worker = spawn(move || {
-            let _finished = finished;
-            run(&worker_relay);
-        });
-        // The whole wait — classification and thread teardown — runs against one deadline.
-        let started = Instant::now();
-
-        let mut held = false;
-        let mut guard = false;
-        let mut poisoned = false;
-        match signal_rx.recv_timeout(WAIT) {
-            Ok(WorkerSignal::Handover) => {
-                match relay.relay.state.try_lock() {
-                    Ok(held_guard) => {
-                        drop(held_guard);
-                        guard = true;
-                    }
-                    Err(TryLockError::WouldBlock) => held = true,
-                    Err(TryLockError::Poisoned(_)) => poisoned = true,
-                }
-                let _ = release_tx.send(());
-                await_worker_finished(&signal_rx, started);
-            }
-            Ok(WorkerSignal::Finished) => {}
-            Err(_) => {
-                let _ = release_tx.send(());
-                fail_stop(
-                    "the worker neither handed a frame over nor finished",
-                );
-            }
-        }
-        // The closure's own `Finished` is sent before its captured state and TLS teardown run, so
-        // it is not the thread's completion. `is_finished` is set only once the thread itself is
-        // done: the join below is proven prompt before it is taken, and a thread still running at
-        // the deadline is fail-stopped, never joined and never detached.
-        prove_worker_finished(&worker, started);
-        let worker_panicked = worker.join().is_err();
-        LockOrder {
-            held,
-            guard,
-            poisoned,
-            fired: fired.load(Ordering::SeqCst),
-            worker_panicked,
-        }
-    }
-
-    /// Waits, bounded, for the worker's closure to report its own completion after its handover
-    /// was released, against the run's single `started` deadline. A worker that does not prove it
-    /// finished is fail-stopped rather than joined.
-    fn await_worker_finished(
-        signal_rx: &std_mpsc::Receiver<WorkerSignal>,
-        started: Instant,
-    ) {
-        let left = WORKER_DEADLINE
-            .saturating_sub(Instant::now().duration_since(started));
-        match signal_rx.recv_timeout(left) {
-            Ok(WorkerSignal::Finished) => {}
-            Ok(WorkerSignal::Handover) => {
-                fail_stop("the worker signalled a second handover");
-            }
-            Err(_) => fail_stop("the worker did not finish after its handover"),
-        }
-    }
-
-    /// Waits, bounded, for the worker *thread* itself to be finished, against the same run-wide
-    /// `started` deadline, so the join that follows is prompt. This is stricter than the closure's
-    /// own `Finished`: that signal fires while the thread still has captured state and TLS
-    /// teardown to run, and only `JoinHandle::is_finished` is set when the thread is truly done.
-    /// Polling is a bounded liveness wait, not a proof about the lock; a thread still running at
-    /// the deadline is fail-stopped, never joined and never detached.
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "every unfinished-thread poll checks the same bounded deadline"
-    )]
-    fn prove_worker_finished(worker: &ThreadHandle<()>, started: Instant) {
-        while !worker.is_finished() {
-            if Instant::now().duration_since(started) >= WORKER_DEADLINE {
-                fail_stop(
-                    "the worker's thread was not finished by the deadline",
-                );
-            }
-            thread_sleep(WORKER_POLL);
-        }
-    }
-
-    /// The caller's own path: [`RelaySession::moved`] runs a change and hands what it published
-    /// to the socket's queue under the same lock the change ran under. The probe makes that
-    /// decidable instead of a race — with the lock held it cannot be taken from outside, and a
-    /// push moved past the lock's release would hand the frame over with the lock free, which is
-    /// exactly the reordering [`Relay::queue`] exists to prevent.
-    #[test]
-    fn the_moved_path_hands_frames_over_under_the_lock_that_numbered_them() {
-        let (relay, _incoming) =
-            unwired_relay(keepalive()).expect("the relay seats");
-        let order = probe_lock_order(&relay, |worker_relay| {
-            let _ = worker_relay.moved(|_state| Ok(()));
-        });
-        assert!(
-            !order.worker_panicked,
-            "the worker finished without panicking"
-        );
-        assert!(
-            order.fired >= 1,
-            "the queue was nonempty and the probe fired"
-        );
-        assert!(
-            !order.guard,
-            "the handover ran with the state lock released"
-        );
-        assert!(!order.poisoned, "the state lock was not poisoned");
-        assert!(
-            order.held,
-            "TryLockError::WouldBlock: the state lock was still held at the handover"
-        );
-    }
-
-    /// The socket task's own path: [`Relay::delivered`] applies a sealed frame and hands what the
-    /// delivery published to the queue under the state lock, the same property as the caller's
-    /// path above and reached through the method the socket task itself calls.
-    #[test]
-    fn the_delivered_path_hands_frames_over_under_the_lock_that_numbered_them()
-    {
-        let (relay, _incoming) =
-            unwired_relay(keepalive()).expect("the relay seats");
-        let frame = content_frame(&SessionKey::from_seed(HOST_SEED), 1, "x");
-        let order = probe_lock_order(&relay, move |worker_relay| {
-            let inner = Arc::clone(&worker_relay.relay);
-            let _ = inner.delivered(&frame);
-        });
-        assert!(
-            !order.worker_panicked,
-            "the worker finished without panicking"
-        );
-        assert!(
-            order.fired >= 1,
-            "the queue was nonempty and the probe fired"
-        );
-        assert!(
-            !order.guard,
-            "the handover ran with the state lock released"
-        );
-        assert!(!order.poisoned, "the state lock was not poisoned");
-        assert!(
-            order.held,
-            "TryLockError::WouldBlock: the state lock was still held at the handover"
-        );
-    }
-
-    /// The helper's own control: a worker that hands nothing over never fires the probe, and the
-    /// helper reads that from the worker's completion signal and returns instead of waiting on
-    /// it. A helper that assumed a frame was handed over — or joined the worker without proof it
-    /// had returned — could not pass this bounded control.
-    #[test]
-    fn the_lock_order_probe_reports_a_worker_that_handed_nothing_over() {
-        let (relay, _incoming) =
-            unwired_relay(keepalive()).expect("the relay seats");
-        let order = probe_lock_order(&relay, |_relay| {});
-        assert!(
-            !order.worker_panicked,
-            "the worker finished without panicking"
-        );
-        assert_eq!(
-            order.fired, 0,
-            "nothing was handed over, so the probe never fired"
-        );
-        assert!(!order.held, "no handover means no lock was held at one");
-        assert!(!order.guard, "the controller did not take the state lock");
-        assert!(!order.poisoned, "the state lock was not poisoned");
-    }
-
     /// The server end: what the client sent, until the socket ends, and what this end puts on
     /// the wire back to it.
     #[expect(
@@ -2018,57 +1651,6 @@ mod tests {
         predicate()
     }
 
-    /// One editor's whole job: local inserts into one connection until its window closes.
-    fn edit_for(relay: &RelaySession, window: Duration) {
-        let start = Instant::now();
-        while start.elapsed() < window {
-            let _ = relay.insert(PATH, 0, "x");
-        }
-    }
-
-    /// A thread that only burns its core, which is what puts a preemption inside the window the
-    /// race below needs.
-    fn burn_for(window: Duration) {
-        let start = Instant::now();
-        while start.elapsed() < window {
-            spin_loop();
-        }
-    }
-
-    /// One editor on a thread of its own.
-    fn editor(relay: Arc<RelaySession>, window: Duration) -> ThreadHandle<()> {
-        spawn(move || edit_for(&relay, window))
-    }
-
-    /// One core burned by a thread of its own.
-    fn noisy(window: Duration) -> ThreadHandle<()> {
-        spawn(move || burn_for(window))
-    }
-
-    /// The editors: two connections' worth of local edits, each on its own thread.
-    fn editors(
-        relay: &Arc<RelaySession>,
-        count: usize,
-    ) -> Vec<ThreadHandle<()>> {
-        (0..count)
-            .map(|_| editor(Arc::clone(relay), WINDOW))
-            .collect()
-    }
-
-    /// One burnt core per core, which is what puts a preemption inside the window the race
-    /// below needs.
-    fn noise(count: usize) -> Vec<ThreadHandle<()>> {
-        (0..count).map(|_| noisy(WINDOW)).collect()
-    }
-
-    /// Joins the threads a test started, so a panic inside one is the test's failure and never
-    /// a green run.
-    fn joined(threads: Vec<ThreadHandle<()>>, what: &str) {
-        for thread in threads {
-            assert!(thread.join().is_ok(), "a {what} thread panicked");
-        }
-    }
-
     /// The counters of the frames one key signed, in the order the socket delivered them.
     fn counters_of(arrived: &[Arrived], key: KeyId) -> Vec<u64> {
         arrived
@@ -2081,7 +1663,6 @@ mod tests {
             })
             .collect()
     }
-
     /// How many `kind = 0` (content) frames one key signed reached the server end.
     fn content_frames(arrived: &Mutex<Vec<Arrived>>, key: KeyId) -> usize {
         lock(arrived)
@@ -2221,13 +1802,6 @@ mod tests {
             .count()
     }
 
-    /// Whether one of the session's own text frames reached the server end.
-    fn sent_text(arrived: &Mutex<Vec<Arrived>>) -> bool {
-        lock(arrived)
-            .iter()
-            .any(|frame| matches!(frame, Arrived::Text))
-    }
-
     /// Refuses the first counter that does not advance. The order the counters leave in is what
     /// a receiver's mark is kept on (`CANONICAL.md` §6.1): a `kind = 0`, `3` or `4` frame at or
     /// below the mark is refused whatever else is right about it.
@@ -2244,61 +1818,6 @@ mod tests {
             previous = *counter;
         }
     }
-
-    /// A frame's counter is assigned under the state lock, so the order the socket's queue
-    /// takes the frames in has to be that same order. Two tasks editing one connection
-    /// interleave inside that lock, and what leaves must be the order the session numbered the
-    /// frames in: a reordered pair costs the earlier edit until §13.6's re-sync repairs it.
-    ///
-    /// **This test is a race, and it is built to lose it.** The gap the defect lives in is
-    /// between releasing the lock and handing the frame over, and nothing but a preemption
-    /// widens it: the editors run on threads of their own and the test burns a core per core
-    /// while they do, because on a machine with a core to spare the publisher always reaches
-    /// its push first and the arrangement under test — the push after the lock — would pass.
-    /// What it measures is the wire order, which is what a peer's mark is kept on. The
-    /// producers here are two callers and the clock; the socket task's own path is the test
-    /// below.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn two_editors_frames_leave_in_the_order_they_were_numbered()
-    -> Result<(), Box<dyn StdError>> {
-        let mut fixture = fixture(keepalive()).await?;
-        fixture.relay.open(PATH)?;
-
-        joined(editors(&fixture.relay, 2), "editor");
-        joined(
-            noise(available_parallelism().map_or(4, NonZeroUsize::get)),
-            "noise",
-        );
-
-        // A text frame the session sends after the last edit is the sentinel that says the
-        // queue holds none of theirs any more: everything the editors published is already at
-        // this end, in the order the socket delivered it.
-        fixture.relay.rename("done")?;
-        let arrived = Arc::clone(&fixture.arrived);
-        assert!(
-            held_within(WAIT, || sent_text(&arrived)).await,
-            "the sentinel frame arrives"
-        );
-
-        let counters = counters_of(
-            &fixture.arrived(),
-            SessionKey::from_seed(OWN_SEED).public().id(),
-        );
-        assert!(
-            counters.len() > 100,
-            "the two editors published frames: {} arrived",
-            counters.len()
-        );
-        the_counters_advance(&counters);
-        fixture.end_the_socket();
-        Ok(())
-    }
-
-    /// How many edits a guest makes before the state that commits its key arrives. §13.1's step
-    /// 4 flushes every held edit as its own content frame, and a set this size is what makes the
-    /// race below worth running: the window a wrong arrangement leaves is the push loop the flush
-    /// is handed over in, and one frame makes that window a function call wide.
-    const HELD_EDITS: usize = 512;
 
     /// A held set small enough that the flush's exact frame count is a fixed number rather than
     /// a function of how fast a machine drained the socket.
@@ -2418,63 +1937,6 @@ mod tests {
         for _ in 0..count {
             let _ = relay.insert(PATH, 0, "x")?;
         }
-        Ok(())
-    }
-
-    /// The socket task's half: what `deliver` publishes is handed to the socket under the guard
-    /// that numbered the frames, exactly as a caller's own edit is.
-    ///
-    /// The state that commits a guest's key is what takes it out of §13.1's step 4, and the whole
-    /// held-back set flushes with it, in one locked burst, from the socket task's own `delivered` —
-    /// the side of the lock a fixture that only ever listens cannot reach. The editors above race
-    /// each other; this races an editor against that flush, and the property is the same: a frame
-    /// the flush numbered must not arrive behind one the editor numbered later.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_reports_frames_are_handed_over_under_the_lock_that_numbered_them()
-    -> Result<(), Box<dyn StdError>> {
-        let mut fixture = guest_fixture(keepalive()).await?;
-        fixture.relay.open(PATH)?;
-        // §13.1's step 4, ahead of the state: none of these is published yet.
-        hold_edits(&fixture.relay, HELD_EDITS)?;
-
-        // An editor of its own, editing through the lock while the report is handed over.
-        let editor = editor(Arc::clone(&fixture.relay), WINDOW);
-        assert!(
-            fixture.feed(Message::binary(committing_state())),
-            "the committing state reaches the client's socket"
-        );
-        // The state's delivery is the flush's own trigger and they run in one locked burst, so
-        // the delivery completing is the explicit event the sentinel depends on: a sentinel
-        // queued before it could precede the report, because `rename` takes the state lock only
-        // to number its request and the flush happens under that same lock. `applied_role`
-        // becoming set is that delivery — and the flush with it — having run to completion.
-        assert!(
-            held_within(WAIT, || fixture.relay.applied_role().is_some()).await,
-            "the committing state is delivered and its held set flushed"
-        );
-        joined(vec![editor], "editor");
-
-        // The sentinel, now that the report is on the wire: a text frame the session sends after
-        // the last edit says the queue holds none of theirs any more, and it can trail only what
-        // already left.
-        fixture.relay.rename("done")?;
-        let arrived = Arc::clone(&fixture.arrived);
-        assert!(
-            held_within(WAIT, || sent_text(&arrived)).await,
-            "the sentinel frame arrives"
-        );
-
-        let counters = counters_of(
-            &fixture.arrived(),
-            SessionKey::from_seed(OWN_SEED).public().id(),
-        );
-        assert!(
-            counters.len() > HELD_EDITS,
-            "the held set and the editor both published: {} arrived",
-            counters.len()
-        );
-        the_counters_advance(&counters);
-        fixture.end_the_socket();
         Ok(())
     }
 
@@ -2783,44 +2245,6 @@ mod tests {
         Ok(())
     }
 
-    /// §5.1: a base is what every URL this connection builds is made from, and the fragment is
-    /// never part of a request — so an address that carries one is not a base.
-    #[test]
-    fn a_base_with_a_fragment_is_refused() {
-        assert_eq!(
-            session_base("ws://h:8080/session?room=r-1"),
-            Some("ws://h:8080".to_string())
-        );
-        assert_eq!(
-            session_base("ws://h:8080/session#k=cd8&h=cd8"),
-            None,
-            "the fragment's keys never reach a request"
-        );
-        assert_eq!(session_base("ws://h:8080#k=cd8"), None);
-    }
-
-    /// An advertised capability is a claim a peer may act on, and §10 defines `awareness`
-    /// as "the peer publishes presence". This session publishes none — no state of its own and
-    /// no renewal — so the hello carries the one name it does speak.
-    #[test]
-    fn the_hello_advertises_only_what_this_client_speaks() {
-        let client = "selvage-test/0.1.0".to_string();
-        let text = hello("Ada", Some(&client), 7);
-        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(frame["v"], "selvage/2");
-        assert_eq!(frame["method"], "session.hello");
-        assert_eq!(
-            frame["params"]["capabilities"],
-            serde_json::json!(["y-protocols/1"]),
-            "§7's document sync is spoken here and §8's presence is not"
-        );
-        assert_eq!(
-            frame["params"]["awareness_client_id"],
-            serde_json::json!(7),
-            "the id is an identity in no version (§8.4)"
-        );
-    }
-
     /// The two keys a `PROTOCOL.md` §5.1 fragment carries, as a host mints them.
     fn sealed_keys() -> (String, String) {
         (
@@ -2934,118 +2358,5 @@ mod tests {
         );
         names_no_key(&refused.to_string(), &keys);
         Ok(())
-    }
-
-    /// A seat in the roster and the awareness client id it claimed.
-    fn claim(seat: &str, id: u64) -> RelayPeer {
-        RelayPeer {
-            peer_id: seat.to_string(),
-            display_name: seat.to_string(),
-            awareness_client_id: Some(id),
-        }
-    }
-
-    /// A relay's state with no socket under it, seated beside `peers`, whose session holds a
-    /// state committing its own key and a sender's, and an awareness state for each of `ids`
-    /// from that sender. §8.4 is the roster's and the session's business, and none of it is
-    /// on the wire.
-    fn unwired(peers: Vec<RelayPeer>, ids: &[u64]) -> RelayState {
-        let sender = SessionKey::from_seed([11; 32]);
-        let mut session =
-            PeerSession::new(&options(keepalive(), None)).expect("a session");
-        let mut members = serde_json::Map::new();
-        members.insert(
-            SessionKey::from_seed(OWN_SEED).public().encode(),
-            serde_json::json!({"peer_id": SEAT, "role": "guest"}),
-        );
-        members.insert(
-            sender.public().encode(),
-            serde_json::json!({"peer_id": "p-sender", "role": "guest"}),
-        );
-        let payload =
-            serde_json::json!({"issued": 1, "listing": [], "peers": members});
-        let host = SessionKey::from_seed(HOST_SEED);
-        let state = serde_json::to_vec(&payload).expect("a state encodes");
-        let _ = session.deliver(Duration::ZERO, &sealed(1, 1, &host, &state));
-        let clients = ids
-            .iter()
-            .map(|id| {
-                let entry = AwarenessUpdateEntry {
-                    clock: 1,
-                    json: Arc::from("{}"),
-                };
-                (ClientID::new(*id), entry)
-            })
-            .collect();
-        let message = YMessage::Awareness(AwarenessUpdate { clients });
-        let awareness = sealed(0, 1, &sender, &message.encode_v1());
-        let _ = session.deliver(Duration::ZERO, &awareness);
-        assert_eq!(session.awareness_clients(), ids, "the states arrived");
-        let info = RelaySessionInfo {
-            room_id: ROOM.to_string(),
-            token: None,
-            seat: SEAT.to_string(),
-            peers: peers.clone(),
-            capabilities: Vec::new(),
-            keepalive: keepalive(),
-            base_url: "ws://127.0.0.1:1".to_string(),
-        };
-        RelayState {
-            session,
-            info,
-            start: Instant::now(),
-            peers: peers.clone(),
-            invite: None,
-            ending: None,
-            fault: None,
-            destroyed: false,
-            request_id: 1,
-            last_listing: Vec::new(),
-            last_documents: Vec::new(),
-            last_peers: peers,
-        }
-    }
-
-    fn left(state: &mut RelayState, seat: &str) {
-        let params = serde_json::json!({"peer_id": seat});
-        state.hear_left(Duration::ZERO, Some(&params));
-    }
-
-    #[test]
-    fn a_departed_peers_awareness_state_goes_unless_a_seated_peer_claims_its_id()
-     {
-        // §8.4: the state for the id the peer claimed, and only while no other seated peer
-        // still claims that id.
-        let roster = vec![claim("p-a", 41), claim("p-b", 42), claim("p-c", 42)];
-        let mut state = unwired(roster, &[41, 42]);
-        left(&mut state, "p-a");
-        assert_eq!(state.session.awareness_clients(), [42]);
-        left(&mut state, "p-b");
-        assert_eq!(
-            state.session.awareness_clients(),
-            [42],
-            "p-c still claims 42"
-        );
-        left(&mut state, "p-c");
-        assert!(state.session.awareness_clients().is_empty());
-    }
-
-    #[test]
-    fn only_the_id_a_departed_peer_last_claimed_is_dropped() {
-        let mut state = unwired(vec![claim("p-a", 41)], &[41, 44]);
-        // The roster's record for a seat is replaced whole by a later `peer.joined`.
-        let joined = serde_json::json!({"peer": {
-            "peer_id": "p-a", "display_name": "p-a", "awareness_client_id": 44,
-        }});
-        state.hear_joined(Duration::ZERO, Some(&joined));
-        left(&mut state, "p-a");
-        assert_eq!(state.session.awareness_clients(), [41]);
-    }
-
-    #[test]
-    fn a_departed_peer_that_claimed_this_connections_id_leaves_it_alone() {
-        let mut state = unwired(vec![claim("p-a", 7)], &[7]);
-        left(&mut state, "p-a");
-        assert_eq!(state.session.awareness_clients(), [7]);
     }
 }

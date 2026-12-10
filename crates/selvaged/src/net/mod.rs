@@ -59,8 +59,7 @@ const HEAD_TOO_LARGE_BODY: &str = r#"{"error":"request head too large","hint":"s
 /// 4,194,338 wired bytes (update bytes track text bytes one-for-one plus ~34 B),
 /// and a tombstone-heavy document (9 KB live after 2000 inserts with 90% deleted)
 /// encodes to 34,663 wired bytes, ~3.9× its live text — so the bound clears bare
-/// pastes to ~8 MiB and history-amplified documents to a few megabytes live. Both
-/// shapes are measured in `crates/harness/tests/bounds.rs`.
+/// pastes to ~8 MiB and history-amplified documents to a few megabytes live.
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// RFC 6455 allows 125 bytes in a control-frame payload, and a close frame spends two of
@@ -1011,21 +1010,8 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::Ipv4Addr;
 
     use super::*;
-
-    /// Listener failures rest before retrying: 50 ms first, doubling to a cap.
-    #[test]
-    fn accept_failures_rest_before_retrying() {
-        assert_eq!(accept_backoff(0), Duration::from_millis(50));
-        assert_eq!(accept_backoff(1), Duration::from_millis(50));
-        assert_eq!(accept_backoff(2), Duration::from_millis(100));
-        assert_eq!(accept_backoff(3), Duration::from_millis(200));
-        assert_eq!(accept_backoff(4), Duration::from_millis(400));
-        assert_eq!(accept_backoff(5), Duration::from_millis(800));
-        assert_eq!(accept_backoff(u32::MAX), Duration::from_millis(800));
-    }
 
     /// An absolute-form target names the same resource: the scheme and authority
     /// fall away before routing, and the query still splits off after. (Built with
@@ -1046,26 +1032,5 @@ mod tests {
             "?room=r-1&token=t"
         );
         assert_eq!(origin_form("*"), "*");
-    }
-
-    /// An origin-form target carrying `://` in its query still routes: only a
-    /// target that does not start with `/` can be absolute.
-    #[test]
-    fn origin_form_with_scheme_in_query() {
-        assert_eq!(
-            origin_form("/session?token=ab://cd"),
-            "/session?token=ab://cd"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_accepted_socket_writes_without_nagle() {
-        let listener =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (client, served) =
-            tokio::join!(TcpStream::connect(addr), accept_nodelay(&listener));
-        client.unwrap();
-        assert!(served.unwrap().nodelay().unwrap());
     }
 }

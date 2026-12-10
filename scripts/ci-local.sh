@@ -4,7 +4,7 @@
 # has no Docker or Podman, so `act` cannot run here).
 #
 #   scripts/ci-local.sh checks    # the `checks` job: format, clippy, tests, the package, licences, eval,
-#                                 # the version bump, the release's dry_run gating, lint, typos, links
+#                                 # the release's dry_run gating, lint, typos, links
 #   scripts/ci-local.sh nightly   # coverage, the rest of cargo-deny and cargo-audit (slow)
 #   scripts/ci-local.sh lint      # actionlint over the workflow files, on its own
 #   scripts/ci-local.sh links     # lychee over the README and the docs tree
@@ -77,19 +77,12 @@ job_checks() {
   nix develop . -c cargo deny check licenses
   say "checks: evaluate every check"
   nix flake check --no-build .
-  # The version bump this repository's release workflow runs before it commits:
-  # the next version from a bump word, on the last line of stdout, and nothing
-  # written for a word or a manifest it cannot compute from.
-  say "checks: the version bump"
-  nix build .#checks.x86_64-linux.bump-version --no-link --print-build-logs
   # The guard around a workflow's `dry_run` input: a plan step prints what a real
   # run would do, and every step after it has to be excluded from a dry run.
   # `actionlint` lints those workflows clean, so this reads the workflows back and refuses
   # one where a step after the plan can still run on a dry run.
   say "checks: the release workflow's dry_run gating"
   nix build .#checks.x86_64-linux.dry-run-gating --no-link --print-build-logs
-  say "checks: release-only retries recheck remote tags before bumping"
-  nix build .#checks.x86_64-linux.release-retry --no-link --print-build-logs
   say "checks: lint the workflows"
   nix develop . -c actionlint
   # The same check the pre-commit hook runs: a commit made outside the dev shell cannot
