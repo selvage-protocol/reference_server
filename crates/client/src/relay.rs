@@ -2083,6 +2083,28 @@ mod tests {
         Ok(())
     }
 
+    /// §7.1's closing is a frame the socket task owns like any other the session published: a
+    /// host that publishes one and disconnects in the same breath still ends the room. Aborting
+    /// the task where it stands loses everything queued ahead of the close, which is what the
+    /// closing is — and the room is then left to §13.8's host-away window instead.
+    #[tokio::test]
+    async fn a_disconnect_sends_what_the_session_published_before_it()
+    -> Result<(), Box<dyn StdError>> {
+        let fixture = fixture(keepalive()).await?;
+        assert!(fixture.relay.close_room()?, "the host publishes a closing");
+        // No await between the two: the closing is in the socket's queue and nothing has moved
+        // it when the caller asks for the disconnect.
+        fixture.relay.disconnect();
+
+        let arrived = Arc::clone(&fixture.arrived);
+        assert!(
+            held_within(WAIT, || sent_kind(&arrived, 2)).await,
+            "the closing left before the socket closed: {:?} arrived",
+            fixture.arrived()
+        );
+        Ok(())
+    }
+
     /// `interval` panics on a zero period, and that period is either the room's advertised
     /// keepalive — which `PROTOCOL.md` §8.2 lets a server write however it likes — or the
     /// caller's own override, so it is floored before it is used. The assertion is that the

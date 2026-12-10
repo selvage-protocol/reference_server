@@ -608,6 +608,30 @@ fn a_state_after_the_ending_publishes_none_of_what_was_held_back() {
 }
 
 #[test]
+fn a_lease_lapses_a_window_after_the_last_message_and_drops_no_frame() {
+    let mut session = session(&[]);
+    session.tick(Duration::ZERO);
+    let state = state(&host(), 1, &[(&peer(), "guest", "p-other")]);
+    let _ = session.deliver(millis(1), &state);
+    let set = holds(&peer(), 1, &["README.md"]);
+    assert_eq!(
+        session.deliver(millis(2), &set),
+        Outcome::Applied { kind: 3 }
+    );
+    assert_eq!(
+        session.peer_holds()[&peer().public().encode()],
+        ["README.md"]
+    );
+
+    session.tick(millis(2 + 899));
+    assert_eq!(session.peer_holds().len(), 1, "the lease has not lapsed");
+    session.tick(millis(2 + 900));
+    assert!(session.peer_holds().is_empty());
+    assert_eq!(session.dropped().len(), 0, "an expiry is not a refusal");
+    assert_eq!(session.ending(), None, "and it is not a departure");
+}
+
+#[test]
 fn a_silent_peers_awareness_state_lapses_a_window_after_it_was_applied() {
     let mut session = beside_a_guest();
     let states = awareness_message(&[41], 1, "{\"cursor\":null}");
@@ -830,6 +854,15 @@ fn this_client_publishes_no_awareness_state_of_its_own() {
         );
     }
     assert_eq!(session.published(), published, "no tick published anything");
+}
+
+#[test]
+fn a_seated_client_with_no_state_ends_at_the_no_state_window() {
+    let mut session = session(&[]);
+    session.tick(millis(899));
+    assert_eq!(session.ending(), None, "not before the window");
+    session.tick(millis(900));
+    assert_eq!(session.ending(), Some(Ending::NoState));
 }
 
 #[test]
@@ -1359,10 +1392,19 @@ fn the_invites_keys_are_not_printed_by_debug() {
     );
 }
 
-/// §5.1: `room` and `token` each appear at most once, in either form. A page link has no
-/// server in it, so the receiver refuses a repeat itself and names the parameter — the shape
-/// the fragment's rule already takes for `k` and `h` — rather than reporting that the address
-/// names no endpoint, which is what the reader of the old message was told.
+#[test]
+fn an_invite_naming_no_endpoint_keeps_the_generic_refusal() {
+    // A link whose path is not the session endpoint names no endpoint at all: the refusal is
+    // the generic unreadable-address one, not a repeat or fragment complaint.
+    let room = encode_key(&room_key().0);
+    let host_key = host().public().encode();
+    let elsewhere =
+        format!("wss://h/other?room=r-1&token=t-1#k={room}&h={host_key}");
+    assert_eq!(
+        PeerInvite::parse(&elsewhere).unwrap_err(),
+        "\"wss://h/other?room=r-1&token=t-1\" does not address the session endpoint"
+    );
+}
 use proptest::prelude::*;
 
 // §5.1 as a property over generated invites: any two 32-byte keys and any plain

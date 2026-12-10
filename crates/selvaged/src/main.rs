@@ -459,10 +459,13 @@ mod tests {
         }
     }
 
-    /// The default plan, which is what no flags at all must produce.
-
+    /// The flags set what they name, and no flags at all produce the default plan.
     #[test]
     fn flags_set_the_bind_address_and_the_grace() {
+        assert_eq!(
+            plan(&[]).addr,
+            DEFAULT_ADDRESS.parse().expect("the default address parses")
+        );
         let plan =
             plan(&["--listen", "0.0.0.0:9000", "--room-grace-ms", "5000"]);
         assert_eq!(
@@ -536,6 +539,14 @@ mod tests {
                 args(&[flag, "lots"]).expect_err("words are not limits");
             assert!(words.contains(flag), "{flag} names itself: {words}");
         }
+    }
+
+    #[test]
+    fn serve_page_takes_a_directory() {
+        assert_eq!(
+            plan(&["--serve-page", "/page"]).page,
+            Some(PathBuf::from("/page"))
+        );
     }
 
     /// An outbound queue below what one frame needs is refused at the command line, with
