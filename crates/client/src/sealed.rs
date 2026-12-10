@@ -27,6 +27,7 @@ use yrs::sync::{
 };
 use yrs::updates::decoder::DecoderV1;
 
+use crate::host::{MAX_LISTING_BYTES, MAX_LISTING_PATHS};
 use crate::nesting::nests_too_deep;
 
 /// The five kinds this version defines, in the order `CANONICAL.md` §6.1 gives them.
@@ -625,12 +626,14 @@ pub enum Guard {
     Issued,
     /// Step 10: a committed `viewer`'s document content is applied.
     Roles,
+    /// The marks rule: a closing before any verified state is applied instead of ignored.
+    OrphanClosing,
 }
 
 /// The guards a receiver has had removed, for `PROTOCOL.md` §13.11's mutation census.
 ///
 /// The frame layer's own census is `specification/runner/run_peer.py --mutation-census`,
-/// which removes `runner/sealed.py`'s thirteen. The subset here is the two that are also
+/// which removes `runner/sealed.py`'s thirteen. The subset here is the three that are also
 /// client rules; every other guard a subject mutation removes is the session's own and lives
 /// in [`crate::peer`].
 #[derive(Debug, Clone, Default)]
@@ -878,6 +881,7 @@ impl Reader {
         if envelope.kind == 2
             && matches!(payload, Some(Payload::Closing(_)))
             && self.issued == 0
+            && !self.mutations.contains(Guard::OrphanClosing)
         {
             return Verdict {
                 ok: false,
@@ -994,25 +998,7 @@ impl Reader {
                 self.ended = true;
             }
             Some(Payload::Holds(holds)) => {
-                // Cut where the listing walk stops: a hold set past the ceiling would be
-                // rebuilt into the open set after every frame, so one frame would make
-                // every later frame pay for its paths.
-                let mut kept: Vec<String> = Vec::new();
-                let mut bytes: usize = 0;
-                for path in &holds.holds {
-                    if !usable_path(path) {
-                        continue;
-                    }
-                    let size = path.len();
-                    if kept.len() >= crate::host::MAX_LISTING_PATHS
-                        || bytes.saturating_add(size)
-                            > crate::host::MAX_LISTING_BYTES
-                    {
-                        break;
-                    }
-                    kept.push(path.clone());
-                    bytes = bytes.saturating_add(size);
-                }
+                let kept = bounded_holds(&holds.holds);
                 self.holds.insert(sender, kept);
             }
             _ => {}
@@ -1287,6 +1273,30 @@ pub fn usable_path(path: &str) -> bool {
     !path.is_empty()
         && !path.chars().any(char::is_control)
         && path.len() <= MAX_PATH_BYTES
+}
+
+/// A hold set cut to the listing ceiling, the unusable paths already dropped.
+///
+/// The ceiling binds the host's seal; a receiver that kept a whole hold set a sender wrote
+/// past it would rebuild the open set from it after every frame. The cut is the listing
+/// walk's own rule: stop where the seal stops.
+fn bounded_holds(paths: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut bytes: usize = 0;
+    for path in paths {
+        if !usable_path(path) {
+            continue;
+        }
+        let size = path.len();
+        if kept.len() >= MAX_LISTING_PATHS
+            || bytes.saturating_add(size) > MAX_LISTING_BYTES
+        {
+            break;
+        }
+        kept.push(path.clone());
+        bytes = bytes.saturating_add(size);
+    }
+    kept
 }
 
 #[cfg(test)]
