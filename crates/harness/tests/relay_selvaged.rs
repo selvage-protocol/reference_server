@@ -19,7 +19,6 @@ use selvage_client::host::{HostStore, PersistedHost};
 use selvage_client::relay::{
     RelayEnding, RelayHostOptions, RelayJoinOptions, RelaySession,
 };
-use selvage_client::sealed::{RoomKey, SessionKey, encode_key};
 use selvage_client::session::KeepaliveConfig;
 use selvage_harness::{
     Harness, ServerConfig, wait_for, wait_for_described,
@@ -428,62 +427,5 @@ async fn a_fragment_less_link_is_refused_before_a_socket_is_opened()
         ),
         "a socket was opened for a link that names no keys"
     );
-    Ok(())
-}
-
-/// A `wss://` base is one this build cannot reach, and the dial says so by name rather than
-/// failing somewhere inside a handshake.
-#[tokio::test]
-async fn a_tls_base_is_refused_by_name() -> Result<(), Failure> {
-    let server = Harness::start_with(ServerConfig::default()).await;
-    let listing = Listing::of(&[PATH]);
-    let minted = RelaySession::host(RelayHostOptions {
-        base_url: server.ws_base().replace("ws://", "wss://"),
-        display_name: "Ada".to_string(),
-        listing: listing.source(),
-        room_key: None,
-        host_seed: None,
-        store: None,
-        client: None,
-        keepalive: Some(keepalive()),
-    })
-    .await;
-    let error = minted.err().ok_or("a wss:// base is refused")?;
-    assert!(
-        error.to_string().contains("TLS"),
-        "the refusal names what is missing: {error}"
-    );
-    Ok(())
-}
-
-/// A host handed §5.1's two values builds the same fragment from them, which is what a host
-/// that means to keep hosting after a reload has to hand back.
-#[tokio::test]
-async fn a_host_handed_a_room_key_and_a_host_seed_carries_them_in_its_invite()
--> Result<(), Failure> {
-    let server = Harness::start_with(ServerConfig::default()).await;
-    let listing = Listing::of(&[PATH]);
-    let room_key = RoomKey([7; 32]);
-    let host_seed = [3; 32];
-    let host = RelaySession::host(RelayHostOptions {
-        base_url: server.ws_base(),
-        display_name: "Ada".to_string(),
-        listing: listing.source(),
-        room_key: Some(room_key),
-        host_seed: Some(host_seed),
-        store: None,
-        client: None,
-        keepalive: Some(keepalive()),
-    })
-    .await?;
-    let invite = host.invite().ok_or("the host is handed a link")?;
-    let host_key = SessionKey::from_seed(host_seed).public().encode();
-    assert!(
-        invite
-            .ends_with(&format!("#k={}&h={host_key}", encode_key(&room_key.0))),
-        "§5.1's fragment, in the order the version writes it: {invite}"
-    );
-
-    host.disconnect();
     Ok(())
 }

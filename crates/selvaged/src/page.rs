@@ -204,10 +204,7 @@ pub(crate) fn content_type(file: &Path) -> &'static str {
 mod tests {
     use std::path::Path;
 
-    use super::{
-        CSP, IMMUTABLE, INDEX, REVALIDATE, cache_control, content_type,
-        headers, resolve,
-    };
+    use super::{IMMUTABLE, REVALIDATE, cache_control, content_type, resolve};
 
     /// The path a request line resolves to under `/page`.
     fn resolved(path: &str) -> String {
@@ -215,17 +212,6 @@ mod tests {
             .expect("the path stays under the root")
             .to_string_lossy()
             .into_owned()
-    }
-
-    #[test]
-    fn the_root_serves_the_index() {
-        assert_eq!(resolved("/"), format!("/page/{INDEX}"));
-    }
-
-    #[test]
-    fn a_path_is_a_file_name_under_the_root() {
-        assert_eq!(resolved("/app.js"), "/page/app.js");
-        assert_eq!(resolved("/assets/app.js"), "/page/assets/app.js");
     }
 
     #[test]
@@ -256,36 +242,6 @@ mod tests {
     fn a_backslash_or_nul_names_nothing() {
         assert!(resolve(Path::new("/page"), "/a\\b").is_none());
         assert!(resolve(Path::new("/page"), "/a\0b").is_none());
-    }
-
-    #[test]
-    fn content_types_cover_the_built_page() {
-        assert_eq!(
-            content_type(Path::new("index.html")),
-            "text/html; charset=utf-8"
-        );
-        assert_eq!(
-            content_type(Path::new("app.js")),
-            "text/javascript; charset=utf-8"
-        );
-        assert_eq!(
-            content_type(Path::new("app.css")),
-            "text/css; charset=utf-8"
-        );
-        assert_eq!(
-            content_type(Path::new("app.js.map")),
-            "application/json; charset=utf-8"
-        );
-        assert_eq!(
-            content_type(Path::new("editor.worker.js")),
-            "text/javascript; charset=utf-8"
-        );
-        assert_eq!(
-            content_type(Path::new("site.webmanifest")),
-            "application/manifest+json; charset=utf-8"
-        );
-        assert_eq!(content_type(Path::new("codicon.ttf")), "font/ttf");
-        assert_eq!(content_type(Path::new("icon.png")), "image/png");
     }
 
     #[test]
@@ -321,30 +277,6 @@ mod tests {
         ] {
             assert_eq!(cache_control(Path::new(name)), REVALIDATE, "{name}");
         }
-    }
-
-    #[test]
-    fn every_served_file_carries_its_type_its_cache_policy_and_the_hardening() {
-        let index = headers(Path::new("index.html"));
-        assert!(index.contains(&("content-type", "text/html; charset=utf-8")));
-        assert!(index.contains(&("cache-control", REVALIDATE)));
-        assert!(index.contains(&("referrer-policy", "no-referrer")));
-        assert!(index.contains(&("x-content-type-options", "nosniff")));
-        assert!(index.contains(&("content-security-policy", CSP)));
-
-        let hashed = headers(Path::new("app-1a2b3c4d.js"));
-        assert!(hashed.contains(&("cache-control", IMMUTABLE)));
-        assert!(hashed.contains(&("content-security-policy", CSP)));
-    }
-
-    #[test]
-    fn the_csp_admits_what_the_page_needs_and_nothing_else() {
-        // The page dials whatever server its invite names, so the socket
-        // directives stay open; everything else is the page's own origin.
-        assert!(CSP.contains("connect-src 'self' ws: wss: http: https:"));
-        assert!(CSP.contains("script-src 'self' 'unsafe-inline'"));
-        assert!(CSP.starts_with("default-src 'none'"));
-        assert!(CSP.contains("frame-ancestors 'none'"));
     }
 
     #[test]

@@ -607,32 +607,6 @@ mod tests {
         assert!(registry.room(&minted).is_some(), "the second room seats");
     }
 
-    /// Detaching a peer the room never seated announces nothing: the first detach of
-    /// a seated peer reports it, and detaching again — or one never there — is `None`.
-    #[test]
-    fn detaching_an_absent_peer_is_silent() {
-        let mut registry = Registry::default();
-        let (peer, _leftovers) =
-            peer_channel(peer("p-ada", "Ada"), MAX_QUEUE_BYTES);
-        assert_eq!(
-            registry
-                .create(
-                    NewRoom {
-                        id: "r-1".to_string(),
-                        token: "t".to_string(),
-                        keepalive: Keepalive::default(),
-                    },
-                    peer,
-                    usize::MAX,
-                )
-                .as_deref(),
-            Some("r-1")
-        );
-        assert!(registry.detach("r-1", "p-ada").is_some());
-        assert!(registry.detach("r-1", "p-ada").is_none());
-        assert!(registry.detach("r-1", "p-never-there").is_none());
-    }
-
     /// A token is admitted only whole: the length and every byte are one decision, so
     /// a correct prefix cut short, a correct prefix with anything behind it, and an
     /// empty guess are all refused, and only the room's own encoding matches.

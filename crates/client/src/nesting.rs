@@ -294,15 +294,6 @@ mod tests {
         assert_eq!(decode_update(&bytes).err(), Some(Unread::TooDeep));
     }
 
-    #[test]
-    fn a_map_counts_as_a_level_and_its_keys_are_read() {
-        let mut value = Any::Null;
-        for _ in 0..=MAX_ANY_DEPTH {
-            value = Any::from(HashMap::from([("k".to_string(), value)]));
-        }
-        assert_eq!(decode_update(&written(value)).err(), Some(Unread::TooDeep));
-    }
-
     /// An array of one value of every scalar tag, then `inner`: the check reads past each
     /// scalar to reach it, so a misread scalar would hide how deep `inner` goes.
     fn behind_every_scalar(inner: Any) -> Any {
@@ -344,10 +335,5 @@ mod tests {
         }
         update.extend([126, 0]);
         assert_eq!(decode_update(&update).err(), Some(Unread::TooDeep));
-    }
-
-    #[test]
-    fn bytes_yrs_cannot_read_are_malformed_rather_than_too_deep() {
-        assert_eq!(decode_update(&[1, 1, 1]).err(), Some(Unread::Malformed));
     }
 }

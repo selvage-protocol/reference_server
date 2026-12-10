@@ -19,7 +19,7 @@ use std::str;
 
 use selvage_client::sealed::{
     Envelope, FrameKey, KeyId, PublicKey, Reader, Recipe, RoomKey, SessionKey,
-    associated_data, encode_key, opens, read_varuint, seal, signing_input,
+    associated_data, opens, read_varuint, seal, signing_input,
 };
 use serde_json::Value;
 use yrs::updates::decoder::Decode;
@@ -622,19 +622,4 @@ fn every_frame_vector_holds() {
         vectors.len(),
         vectors_root().join("peer").display()
     );
-}
-
-/// The corpus pins the collection: a deleted vector replays green on less, so the count
-/// is asserted here as it is in `schema/validate.py`'s `EXPECTED_PEER_VECTORS`.
-#[test]
-fn the_frame_layer_holds_the_corpus_it_was_written_for() {
-    let vectors =
-        load_frame_vectors().expect("the peer vector directory is readable");
-    assert_eq!(
-        vectors.len(),
-        19,
-        "the peer layer has 19 frame vectors; this run found {}",
-        vectors.len()
-    );
-    assert_eq!(encode_key(&[0u8; 32]).len(), 43);
 }

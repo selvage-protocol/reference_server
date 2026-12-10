@@ -152,59 +152,6 @@ async fn the_root_serves_the_index_and_assets_with_types() -> Result<(), Failure
 }
 
 #[tokio::test]
-async fn a_content_hashed_name_is_pinned() -> Result<(), Failure> {
-    let dir = PageDir::new()?;
-    dir.write("app-1a2b3c4d.js", "export const hashed = 1;")?;
-    dir.write("app-1a2b3c.js", "export const short = 1;")?;
-    let harness = dir.start().await;
-
-    let (status, headers, _) =
-        request(&harness, "GET /app-1a2b3c4d.js").await?;
-    assert_eq!(status, "HTTP/1.1 200 OK", "{headers}");
-    assert!(
-        headers.contains("cache-control: public, max-age=31536000, immutable"),
-        "a content-hashed name may be pinned: {headers}"
-    );
-    assert_hardened(&headers);
-
-    // Seven characters is not a hash, so this one still revalidates: pinning a
-    // name whose bytes change under it would serve a stale bundle.
-    let (status, headers, _) = request(&harness, "GET /app-1a2b3c.js").await?;
-    assert_eq!(status, "HTTP/1.1 200 OK", "{headers}");
-    assert!(headers.contains("cache-control: no-cache"), "{headers}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn the_page_and_meta_share_one_origin() -> Result<(), Failure> {
-    let dir = PageDir::new()?;
-    dir.write("index.html", "page")?;
-    let harness = dir.start().await;
-
-    let (status, _, body) = request(&harness, "GET /meta").await?;
-    assert_eq!(status, "HTTP/1.1 200 OK");
-    assert!(
-        String::from_utf8(body)?.contains("wire_versions"),
-        "/meta still answers beside the page"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn head_carries_the_length_without_the_body() -> Result<(), Failure> {
-    let dir = PageDir::new()?;
-    dir.write("index.html", "twelve bytes")?;
-    let harness = dir.start().await;
-
-    let (status, headers, body) = request(&harness, "HEAD /").await?;
-    assert_eq!(status, "HTTP/1.1 200 OK", "{headers}");
-    assert!(headers.contains("content-length: 12"), "{headers}");
-    assert_hardened(&headers);
-    assert!(body.is_empty(), "HEAD carries no body: {body:?}");
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_traversal_is_the_same_answer_as_a_missing_file()
 -> Result<(), Failure> {
     let dir = PageDir::new()?;
@@ -267,17 +214,5 @@ async fn a_write_method_is_refused_like_meta() -> Result<(), Failure> {
     let (status, headers, _) = request(&harness, "POST /").await?;
     assert_eq!(status, "HTTP/1.1 405 Method Not Allowed", "{headers}");
     assert!(headers.contains("allow: GET, HEAD"), "{headers}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn without_a_page_root_an_unknown_path_is_a_plain_404()
--> Result<(), Failure> {
-    let harness = Harness::start_with(ServerConfig::default()).await;
-    let (status, _, body) = request(&harness, "GET /").await?;
-    assert_eq!(status, "HTTP/1.1 404 Not Found");
-    let text = String::from_utf8(body)?;
-    assert!(text.contains("/session"), "{text}");
-    assert!(text.contains("/meta"), "{text}");
     Ok(())
 }

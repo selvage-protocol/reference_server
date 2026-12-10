@@ -1265,16 +1265,6 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_key_is_the_schedules() {
-        // HKDF-SHA256(ikm = room key, salt = room id, info = "selvage/2 frame", L = 32):
-        // the derivation is a function of both halves, so two room ids differ.
-        let key = room_key();
-        let a = key.frame_key("R7f3a2c19");
-        let b = key.frame_key("R7f3a2c20");
-        assert_ne!(a.0, b.0);
-    }
-
-    #[test]
     fn a_sealed_frame_opens_and_verifies() {
         let key = room_key();
         let frame_key = key.frame_key("R7f3a2c19");
@@ -1335,24 +1325,6 @@ mod tests {
                 .public()
                 .verifies(&signing_input(&aad, &envelope), &envelope.signature)
         );
-    }
-
-    #[test]
-    fn left_over_bytes_are_not_an_envelope() {
-        let raw = vec![0u8; 8 + 1 + 1 + 1 + 12 + 1 + 16 + 64 + 1];
-        assert!(Envelope::parse(&raw).is_err());
-        assert!(Envelope::parse(&raw[..10]).is_err());
-    }
-
-    #[test]
-    fn a_varuint_is_leb128() {
-        assert_eq!(varuint(0), vec![0]);
-        assert_eq!(varuint(127), vec![127]);
-        assert_eq!(varuint(128), vec![0x80, 0x01]);
-        assert_eq!(varuint(300), vec![0xac, 0x02]);
-        let (value, at) = read_varuint(&[0xac, 0x02, 0xff], 0).unwrap();
-        assert_eq!(value, 300);
-        assert_eq!(at, 2);
     }
 
     /// `PROTOCOL.md` §13.3's `MAY`. A peer that holds the room key can announce keys

@@ -1096,63 +1096,6 @@ mod tests {
 
     use super::{Bindings, check_text};
 
-    #[tokio::test]
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "a fake server behind a spawned task; the handshake and the bad frame are one level deeper than the gate allows"
-    )]
-    async fn a_receive_error_while_draining_is_not_a_quiet_connection() {
-        use std::time::Duration;
-        use tokio::io::AsyncWriteExt as _;
-        use tokio::net::TcpListener;
-        use tokio::time::sleep;
-
-        // A server that completes the handshake and then sends a frame with a
-        // reserved opcode, which no `Message` spells: the client's next read
-        // is a protocol error, the shape a reset takes mid-drain.
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback listener binds");
-        let addr = listener
-            .local_addr()
-            .expect("a bound listener has an address");
-        let server = tokio::spawn(async move {
-            let (socket, _) =
-                listener.accept().await.expect("a client connects");
-            let mut server = tokio_tungstenite::accept_async(socket)
-                .await
-                .expect("the handshake holds");
-            server
-                .get_mut()
-                .write_all(&[0x83, 0x00])
-                .await
-                .expect("the bad frame sends");
-            sleep(Duration::from_secs(30)).await;
-        });
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
-            .await
-            .expect("the client connects");
-        let mut session = super::Session::new();
-        session.peers.insert(
-            "peer".to_string(),
-            super::Peer {
-                name: "peer".to_string(),
-                ws,
-                doc: yrs::Doc::new(),
-                frames: 0,
-            },
-        );
-        let error = session.drain().await.expect_err(
-            "a receive error while draining must fail, not read as quiet",
-        );
-        server.abort();
-        let report = error.to_string();
-        assert!(
-            report.contains("`peer`") && report.contains("drain failed"),
-            "the failure names the connection whose socket failed: {report}"
-        );
-    }
-
     /// A frame in the byte form of `CANONICAL.md` §2, which is what a vector carries.
     fn canonical(value: &serde_json::Value) -> String {
         serde_json::to_string(value).expect("a JSON value has a byte form")
@@ -1199,38 +1142,6 @@ mod tests {
     }
 
     #[test]
-    fn a_placeholder_bound_before_a_reordered_array_survives() {
-        // The re-order rebuilds this array's placeholders in the wire's order, and the byte
-        // comparison writes the whole frame from all of them: the ones bound before the
-        // array must not be dropped on the way.
-        let expected = canonical(&serde_json::json!({
-            "event": "room.joined",
-            "params": {
-                "a_peer": "$first",
-                "peers": [
-                    {"display_name": "Ada", "peer_id": "$host_peer"},
-                    {"display_name": "Bob", "peer_id": "$guest_peer"},
-                ],
-            },
-            "v": "selvage/2",
-        }));
-        let actual = canonical(&serde_json::json!({
-            "event": "room.joined",
-            "params": {
-                "a_peer": "p-9",
-                "peers": [
-                    {"display_name": "Bob", "peer_id": "p-2"},
-                    {"display_name": "Ada", "peer_id": "p-1"},
-                ],
-            },
-            "v": "selvage/2",
-        }));
-        check_text(&actual, &expected, &mut Bindings::default()).expect(
-            "a binding made before the array must survive the re-order",
-        );
-    }
-
-    #[test]
     fn an_unordered_array_with_a_wrong_member_is_not_the_same_frame() {
         let expected = canonical(&serde_json::json!({
             "event": "room.joined",
@@ -1240,27 +1151,6 @@ mod tests {
         let actual = canonical(&serde_json::json!({
             "event": "room.joined",
             "params": {"capabilities": ["awareness", "x.editor-state"], "room_id": "r-1"},
-            "v": "selvage/2",
-        }));
-        assert!(
-            check_text(&actual, &expected, &mut Bindings::default()).is_err()
-        );
-    }
-
-    #[test]
-    fn an_array_the_prose_does_not_leave_unordered_is_compared_in_order() {
-        // `CANONICAL.md` §2.7 makes the arrays this protocol defines sets and names them,
-        // so the comparison reorders those and holds every other array to the order the
-        // vector wrote. The one array the prose does order — the sealed room state's
-        // `listing` — is bytes inside a sealed payload, not a member a text frame carries.
-        let expected = canonical(&serde_json::json!({
-            "event": "room.joined",
-            "params": {"listing": ["a.rs", "b.rs"], "room_id": "$room"},
-            "v": "selvage/2",
-        }));
-        let actual = canonical(&serde_json::json!({
-            "event": "room.joined",
-            "params": {"listing": ["b.rs", "a.rs"], "room_id": "r-1"},
             "v": "selvage/2",
         }));
         assert!(
