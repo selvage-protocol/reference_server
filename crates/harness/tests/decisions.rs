@@ -27,12 +27,18 @@
 //! layer in both languages — and the layer under test is one client either way.
 //!
 
+mod common;
+
+use common::{
+    FixtureKey, fixture_key, hex_bytes, hex_of, member_text, to32, vectors_root,
+};
+
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::str;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -53,12 +59,6 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
 
 // --- the fixture, and the vector directory --------------------------------------
-
-/// One fixture keypair, re-derived rather than trusted the way `peer_vectors.rs` does it.
-struct FixtureKey {
-    public: [u8; 32],
-    private: [u8; 32],
-}
 
 struct Fixture {
     room_id: String,
@@ -112,64 +112,6 @@ impl Fixture {
             })
             .map_or_else(|| reported.to_string(), |(name, _)| name.clone())
     }
-}
-
-/// One fixture keypair, with the internal consistency rule re-derived rather than trusted: a
-/// mismatched pair would make every derived frame wrong with nothing naming why.
-fn fixture_key(name: &str, entry: &Value) -> Result<FixtureKey, String> {
-    let public = to32(&hex_bytes(member_text(entry, "public")?)?)?;
-    let private = to32(&hex_bytes(member_text(entry, "private")?)?)?;
-    let derived = SessionKey::from_seed(private).public().0;
-    if derived != public {
-        return Err(format!("{name}: the private half is not its public half"));
-    }
-    Ok(FixtureKey { public, private })
-}
-
-fn member_text<'a>(value: &'a Value, member: &str) -> Result<&'a str, String> {
-    value
-        .get(member)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("an entry has no string {member:?}"))
-}
-
-fn to32(raw: &[u8]) -> Result<[u8; 32], String> {
-    raw.try_into()
-        .map_err(|_| "not a 32-byte value".to_string())
-}
-
-fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let (pairs, rest) = compact.as_bytes().as_chunks::<2>();
-    if !rest.is_empty() {
-        return Err(format!("{text:?} is not an even number of hex digits"));
-    }
-    pairs
-        .iter()
-        .map(|pair| {
-            let digits =
-                str::from_utf8(pair).map_err(|error| error.to_string())?;
-            u8::from_str_radix(digits, 16)
-                .map_err(|error| format!("{text:?} is not hex: {error}"))
-        })
-        .collect()
-}
-
-fn hex_of(raw: &[u8]) -> String {
-    use std::fmt::Write as _;
-    raw.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
-
-/// The vector directory: `SELVAGE_VECTORS` when the build supplies it, as the other harness
-/// tests read it.
-fn vectors_root() -> PathBuf {
-    env::var_os("SELVAGE_VECTORS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors"),
-        PathBuf::from,
-    )
 }
 
 fn load_decision_vectors() -> Result<Vec<Value>, String> {

@@ -12,9 +12,8 @@
 //! reads each vector once, as it stands, where it must pass.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str;
 
 use selvage_client::sealed::{
@@ -22,14 +21,14 @@ use selvage_client::sealed::{
     associated_data, opens, read_varuint, seal, signing_input,
 };
 use serde_json::Value;
+
+mod common;
+
+use common::{
+    FixtureKey, fixture_key, hex_bytes, hex_of, member_text, to32, vectors_root,
+};
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, GetString, Transact};
-
-/// One fixture keypair.
-struct FixtureKey {
-    public: [u8; 32],
-    private: [u8; 32],
-}
 
 /// `vectors/fixture/keys.json`: public test values whose authority is reproducibility.
 struct Fixture {
@@ -50,9 +49,9 @@ impl Fixture {
         let room = document
             .get("room")
             .ok_or_else(|| "the fixture has no `room`".to_string())?;
-        let room_id = text_of(room, "id")?.to_string();
-        let room_key = to32(&hex_bytes(text_of(room, "key")?)?)?;
-        let host_name = text_of(room, "host")?.to_string();
+        let room_id = member_text(room, "id")?.to_string();
+        let room_key = to32(&hex_bytes(member_text(room, "key")?)?)?;
+        let host_name = member_text(room, "host")?.to_string();
         let raw = document
             .get("keys")
             .and_then(Value::as_object)
@@ -95,63 +94,6 @@ impl Fixture {
             .map(|key| SessionKey::from_seed(key.private))
             .ok_or_else(|| format!("the fixture has no key {name:?}"))
     }
-}
-
-/// One fixture keypair, with the fixture's own two internal checks re-derived rather
-/// than trusted: a mismatched pair would make every derived frame wrong with nothing
-/// naming why.
-fn fixture_key(name: &str, entry: &Value) -> Result<FixtureKey, String> {
-    let public = to32(&hex_bytes(text_of(entry, "public")?)?)?;
-    let private = to32(&hex_bytes(text_of(entry, "private")?)?)?;
-    if SessionKey::from_seed(private).public().0 != public {
-        return Err(format!("{name}: the private half is not its public half"));
-    }
-    Ok(FixtureKey { public, private })
-}
-
-fn text_of<'a>(value: &'a Value, member: &str) -> Result<&'a str, String> {
-    value
-        .get(member)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("an entry has no string {member:?}"))
-}
-
-fn to32(raw: &[u8]) -> Result<[u8; 32], String> {
-    raw.try_into()
-        .map_err(|_| "not a 32-byte value".to_string())
-}
-
-/// Hex with or without the spaces a vector writes between bytes.
-fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| decode_pair(pair, text))
-        .collect()
-}
-
-fn decode_pair(pair: &[u8], text: &str) -> Result<u8, String> {
-    let digits = str::from_utf8(pair).map_err(|error| error.to_string())?;
-    u8::from_str_radix(digits, 16)
-        .map_err(|error| format!("{text:?} is not hex: {error}"))
-}
-
-fn hex_of(raw: &[u8]) -> String {
-    use std::fmt::Write as _;
-    raw.iter().fold(String::new(), |mut out, byte| {
-        let _ = write!(out, "{byte:02x}");
-        out
-    })
-}
-
-/// The vector directory: `SELVAGE_VECTORS` when the build supplies it, as the other
-/// harness tests read it.
-fn vectors_root() -> PathBuf {
-    env::var_os("SELVAGE_VECTORS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors"),
-        PathBuf::from,
-    )
 }
 
 fn id_of(vector: &Value) -> String {
@@ -198,7 +140,7 @@ struct Frame {
 }
 
 /// The plaintext a recipe seals: hex bytes, or a payload written as canonical JSON.
-fn plaintext_of(spec: &Value) -> Result<Vec<u8>, String> {
+fn plainmember_text(spec: &Value) -> Result<Vec<u8>, String> {
     if let Some(hex) = spec.get("plaintext").and_then(Value::as_str) {
         return hex_bytes(hex);
     }
@@ -213,7 +155,7 @@ fn sealed_frame(fixture: &Fixture, step: &Value) -> Result<Frame, String> {
     let spec = step
         .get("recipe")
         .ok_or_else(|| "a `seal` needs a recipe".to_string())?;
-    let signer = fixture.signer(text_of(spec, "sign")?)?;
+    let signer = fixture.signer(member_text(spec, "sign")?)?;
     let frame_key = fixture.frame_key();
     let envelope = seal(
         &Recipe {
@@ -231,7 +173,7 @@ fn sealed_frame(fixture: &Fixture, step: &Value) -> Result<Frame, String> {
             nonce: nonce_of(spec)?,
             signer: &signer,
         },
-        &plaintext_of(spec)?,
+        &plainmember_text(spec)?,
     )
     .map_err(|error| error.to_string())?;
     let bytes = envelope.bytes();
@@ -243,7 +185,7 @@ fn sealed_frame(fixture: &Fixture, step: &Value) -> Result<Frame, String> {
 }
 
 fn nonce_of(spec: &Value) -> Result<[u8; 12], String> {
-    let raw = hex_bytes(text_of(spec, "nonce")?)?;
+    let raw = hex_bytes(member_text(spec, "nonce")?)?;
     raw.get(..12)
         .and_then(|slice| slice.try_into().ok())
         .ok_or_else(|| "a nonce is 12 bytes".to_string())
@@ -293,7 +235,7 @@ fn xor_frame(source: &[u8], step: &Value) -> Result<Vec<u8>, String> {
 
 /// The vector's `hex` is a checked cache of the bytes it claims.
 fn same_bytes(step: &Value, raw: &[u8]) -> Result<(), String> {
-    let want = text_of(step, "hex")?;
+    let want = member_text(step, "hex")?;
     if hex_bytes(want)? != raw {
         return Err(format!(
             "the recipe produces other bytes than the vector carries:\n  vector: {want}\n  sealed: {}",
@@ -307,7 +249,7 @@ fn frame_by_name<'a>(
     frames: &'a BTreeMap<String, Frame>,
     step: &Value,
 ) -> Result<&'a Frame, String> {
-    let name = text_of(step, "frame")?;
+    let name = member_text(step, "frame")?;
     frames
         .get(name)
         .ok_or_else(|| format!("no frame named {name:?}"))
@@ -396,7 +338,7 @@ impl Replay {
     fn seal(&mut self, fixture: &Fixture, step: &Value) -> Result<(), String> {
         let produced = sealed_frame(fixture, step)?;
         self.frames
-            .insert(text_of(step, "frame")?.to_string(), produced);
+            .insert(member_text(step, "frame")?.to_string(), produced);
         Ok(())
     }
 
@@ -406,7 +348,7 @@ impl Replay {
         same_bytes(step, &raw)?;
         let envelope = Envelope::parse(&raw).ok();
         self.frames.insert(
-            text_of(step, "as")?.to_string(),
+            member_text(step, "as")?.to_string(),
             Frame {
                 bytes: raw,
                 envelope,
@@ -433,7 +375,7 @@ impl Replay {
     fn expect_reject(&mut self, step: &Value) -> Result<(), String> {
         let bytes = frame_by_name(&self.frames, step)?.bytes.clone();
         let verdict = self.reader.read(&bytes);
-        let want = text_of(step, "reason")?;
+        let want = member_text(step, "reason")?;
         if verdict.ok {
             return Err(format!(
                 "the receiver applied the frame, and {want} is claimed"
@@ -481,7 +423,7 @@ impl Replay {
         fixture: &Fixture,
         step: &Value,
     ) -> Result<(), String> {
-        let key_id = fixture.key_id(text_of(step, "sign")?)?;
+        let key_id = fixture.key_id(member_text(step, "sign")?)?;
         let held = self.reader.holds.get(&key_id).cloned().unwrap_or_default();
         let claimed = string_list(step, "holds")?;
         if held != claimed {
@@ -493,8 +435,8 @@ impl Replay {
     }
 
     fn expect_doc(&self, step: &Value) -> Result<(), String> {
-        let path = text_of(step, "path")?;
-        let claimed = text_of(step, "text")?;
+        let path = member_text(step, "path")?;
+        let claimed = member_text(step, "text")?;
         let text = self.replica.get_or_insert_text(path);
         let txn = self.replica.transact();
         let actual = text.get_string(&txn);
