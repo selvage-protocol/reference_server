@@ -258,7 +258,19 @@ impl Subject {
     }
 
     fn quit(&mut self) {
-        let _ = self.request(&json!({"cmd": "quit"}));
+        // The reply reaches this side before the subject exits, and the exit writes the
+        // coverage profile a tarpaulin run reads back. Waiting, for no longer than the
+        // deadline every exchange has, keeps the `Drop` below from killing the subject
+        // partway through that write.
+        if self.request(&json!({"cmd": "quit"})).is_err() {
+            return;
+        }
+        let deadline = Instant::now().checked_add(DEADLINE);
+        while self.child.try_wait().ok().flatten().is_none()
+            && deadline.is_none_or(|end| Instant::now() < end)
+        {
+            thread::sleep(POLL);
+        }
     }
 }
 
