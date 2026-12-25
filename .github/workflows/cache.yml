@@ -23,8 +23,10 @@ on:
       - 'scripts/check_cache_config.py'
       - '.github/workflows/cache.yml'
 
+# Shared with `release.yml`: a release cache save and this workflow's verify lookup on
+# the same ref must not race.
 concurrency:
-  group: cache-${{ github.ref }}
+  group: nix-store-cache-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -97,18 +99,12 @@ jobs:
         run: scripts/verify-nix-artifacts.sh "${{ matrix.system }}"
 
       # Explicit save after the verification: this run's key is new, so the cache updates
-      # rather than being skipped. The purge runs after the save, preserves the just-saved
-      # key, and only trims old entries scoped to this architecture; it never collects the
-      # local store or triggers a rebuild.
+      # rather than being skipped. Old entries are left to GitHub's LRU eviction; the
+      # pinned action's purge can run after a failed save and remove the only fallbacks.
       - name: save the Nix store
         uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
           primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          purge: true
-          purge-prefixes: |
-            nix-${{ runner.os }}-${{ runner.arch }}-
-          purge-created: P7D
-          purge-primary-key: never
 
   verify:
     needs: warm
