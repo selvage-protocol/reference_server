@@ -73,6 +73,8 @@ job_checks() {
   # any job noticing.
   say "checks: the default package"
   nix build .#default --no-link --print-build-logs
+  say "checks: dependency and package store paths"
+  scripts/verify-nix-artifacts.sh x86_64-linux
   say "checks: licences"
   nix develop . -c cargo deny check licenses
   say "checks: evaluate every check"
@@ -83,6 +85,8 @@ job_checks() {
   # one where a step after the plan can still run on a dry run.
   say "checks: the release workflow's dry_run gating"
   nix build .#checks.x86_64-linux.dry-run-gating --no-link --print-build-logs
+  say "checks: Nix cache configuration"
+  nix build .#checks.x86_64-linux.cache-config --no-link --print-build-logs
   say "checks: lint the workflows"
   nix develop . -c actionlint
   # The same check the pre-commit hook runs: a commit made outside the dev shell cannot

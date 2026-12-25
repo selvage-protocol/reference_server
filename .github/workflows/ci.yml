@@ -3,8 +3,8 @@ name: ci
 # No `push: branches: [main]`: a pull request already runs every step below, and
 # the merge commit carries the same content, so the merge would buy the same
 # minutes a second time. `workflow_dispatch` is the re-run for a commit that
-# reached `main` without one, and the scheduled `nightly.yml` is the run that
-# keeps the default branch's store cache warm for the branches that restore it.
+# reached `main` without one. `.github/workflows/cache.yml` builds, verifies and
+# saves the default branch's Nix store cache on every push to `main`.
 on:
   pull_request:
   workflow_dispatch:
@@ -97,20 +97,23 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      # `primary-key` is required: without it the action fails before any check runs.
-      # No `purge`: it needs `actions: write`, and this workflow has `contents: read`.
-      # No `gc-max-store-size`: the checks are built with --no-link, so a GC here would
-      # collect the very store paths this cache exists to save.
-      # The key names no architecture because only x86_64 jobs write it; the
-      # prefix must, because it is what a changed `flake.lock` falls back to, and
-      # `image.yml`'s arm leg saves under the same `${{ runner.os }}` prefix — a
-      # loose prefix can otherwise restore gigabytes of arm64 store on an x86_64
-      # runner that has 14 GB of disk.
-      - name: restore and save the Nix store
+      # `primary-key` is required. The key carries `runner.arch` and the run id/attempt
+      # because `cache-nix-action` refuses to save when its exact key exists: a static key
+      # froze the first partial store (nightly's dev-shell-only cache) forever. Each run's
+      # key is new, and the restore prefixes match the OS/architecture/flake.lock shape the
+      # writers save, then fall back to an older lock for the same architecture only.
+      # `save: false`: pull requests cannot populate the default branch's cache, and
+      # `cache.yml` (push to main) and `release.yml` are the writers that verify both the
+      # dependency and package store paths before they save.
+      # No `gc-max-store-size`: it would collect the store paths the cache exists to save.
+      - name: restore the Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-prefixes-first-match: |
+            nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
+            nix-${{ runner.os }}-${{ runner.arch }}-
+          save: false
 
       - name: format
         run: nix build .#checks.x86_64-linux.fmt --no-link --print-build-logs
@@ -127,6 +130,9 @@ jobs:
       # below only evaluates it, so this step is what builds it.
       - name: the default package
         run: nix build .#default --no-link --print-build-logs
+
+      - name: verify the dependency and package store paths
+        run: scripts/verify-nix-artifacts.sh x86_64-linux
 
       # `crates/selvaged` is FSL-1.1-MIT; everything else is MIT OR Apache-2.0. Nothing else
       # in this workflow can see that rule break.
@@ -146,6 +152,8 @@ jobs:
       - name: the release workflow's dry_run gating
         run: nix build .#checks.x86_64-linux.dry-run-gating --no-link --print-build-logs
 
+      - name: the Nix cache configuration
+        run: nix build .#checks.x86_64-linux.cache-config --no-link --print-build-logs
 
       # Unknown actions, bad expressions and shell mistakes, caught before the run.
       - name: lint the workflows

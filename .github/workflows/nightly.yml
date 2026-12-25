@@ -52,14 +52,17 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: restore and save the Nix store
+      # Restore-only: `cache.yml` on push to main owns the writes, so this job cannot
+      # replace the verified dependency/package cache with a dev-shell-only one. The key
+      # and fallback prefix are the shared architecture-qualified shape from `ci.yml`.
+      - name: restore the Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          # Architecture-qualified for the same reason as `ci.yml`'s: the
-          # `${{ runner.os }}`-only prefix also matches the arm64 store
-          # `image.yml`'s arm leg saves, which is useless on this runner.
-          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-prefixes-first-match: |
+            nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
+            nix-${{ runner.os }}-${{ runner.arch }}-
+          save: false
 
       # None of these three has a home in `ci.yml`. The vectors are read from the checkout's
       # `vectors/`, so no `SELVAGE_VECTORS` is needed here (the sandbox check sets it).
