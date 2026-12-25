@@ -61,8 +61,10 @@ on:
         default: false
         type: boolean
 
+# Shared with `cache.yml`: serializes a release cache save against that workflow's
+# warm-and-verify assertion on the same ref.
 concurrency:
-  group: release-${{ github.ref }}
+  group: nix-store-cache-${{ github.ref }}
   cancel-in-progress: false
 
 # Nothing by default; each job names what it needs. `plan` reads, and only `release`
@@ -240,22 +242,36 @@ jobs:
               commit -am "chore(bump): release $VERSION"
           git --no-pager show --stat --oneline HEAD
 
-      # The same toolchain and store cache the `ci` workflow uses, so a release
-      # pays for the flake once and a warm store on the next one.
+      # The shared architecture-qualified cache key and fallback prefix. Restore-only here
+      # so the explicit save below runs after the gate has verified both store paths.
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: restore and save the Nix store
+      - name: restore the Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-prefixes-first-match: |
+            nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
+            nix-${{ runner.os }}-${{ runner.arch }}-
+          save: false
 
       # `scripts/ci-local.sh checks` is the `checks` job of `ci.yml`, command for
       # command, and it is the whole of why this workflow pushes to main itself.
       - name: this repository's own gate, as CI runs it
         run: scripts/ci-local.sh checks
+
+      - name: verify the dependency and package store paths
+        run: scripts/verify-nix-artifacts.sh x86_64-linux
+
+      # The primary key is unique per run attempt, so the cache can update instead of
+      # being skipped because a static key already exists. Old entries are left to GitHub's
+      # LRU eviction; the pinned action's purge can remove fallbacks after a failed save.
+      - name: save the Nix store
+        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: push the bump and its tag, and run image.yml at it
         env:

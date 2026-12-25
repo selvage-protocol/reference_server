@@ -1,0 +1,155 @@
+name: cache
+
+# Push-to-main writer for the shared Nix store cache. `ci.yml`, `nightly.yml`,
+# `image.yml` and `release.yml` restore it; this workflow builds and saves the
+# dependency and package store paths for both architectures before they run. A pull
+# request that changes what it builds runs the same warm-and-restore check in its own
+# cache scope, so a key, save or restore regression is caught before merge. It builds
+# only the two derivations needed to warm that cache, not the repository's checks; a
+# release still runs the full gate.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'vectors/**'
+      - '*.toml'
+      - 'Cargo.lock'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'scripts/verify-nix-artifacts.sh'
+      - 'scripts/check_cache_config.py'
+      - '.github/workflows/cache.yml'
+
+# Shared with `release.yml`: a release cache save and this workflow's verify lookup on
+# the same ref must not race.
+concurrency:
+  group: nix-store-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  warm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Same preamble as the checks job in `ci.yml`: the preinstalled toolchains nothing
+      # here uses, non-fatal and gated on the free space the runner actually has.
+      - name: free disk space
+        run: |
+          df -h /
+          # A cold Nix store — the rust-overlay toolchain plus crane's dependency
+          # artefacts — needs on the order of 10-20 GB, and the runner the job lands on
+          # has had 87 GB free, so this usually has nothing to do. It deletes only when
+          # the free space is genuinely short, which keeps the insurance without paying
+          # for it on every run.
+          available_kb=$(df --output=avail -k / | tail -n 1)
+          if [ "$available_kb" -ge $((30 * 1024 * 1024)) ]; then
+            echo "skipping: $((available_kb / 1024 / 1024)) GB free is enough for a cold Nix store"
+            exit 0
+          fi
+          sudo rm -rf \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /usr/share/dotnet || true
+          df -h /
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The key has `runner.arch` and the run id/attempt so each warm run can save a new
+      # cache; the fallback matches the OS/architecture/flake.lock prefix the writers
+      # save, then any older lock for that architecture. Restore-only until the store
+      # paths are verified below.
+      - name: restore the Nix store
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-prefixes-first-match: |
+            nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
+            nix-${{ runner.os }}-${{ runner.arch }}-
+          save: false
+
+      - name: build the dependency and package derivations
+        run: |
+          nix build ".#packages.${{ matrix.system }}.deps" --no-link --print-build-logs
+          nix build ".#packages.${{ matrix.system }}.default" --no-link --print-build-logs
+
+      - name: verify the dependency and package store paths
+        run: scripts/verify-nix-artifacts.sh "${{ matrix.system }}"
+
+      # Explicit save after the verification: this run's key is new, so the cache updates
+      # rather than being skipped. Old entries are left to GitHub's LRU eviction; the
+      # pinned action's purge can run after a failed save and remove the only fallbacks.
+      - name: save the Nix store
+        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  verify:
+    needs: warm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A deliberately different primary key forces this restore through the fallback
+      # prefix exactly as `ci.yml` and `release.yml` do, then asserts it received the
+      # cache this run just saved. Nothing here builds.
+      - name: restore the Nix store through the fallback prefix
+        id: cache
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}-verify
+          restore-prefixes-first-match: |
+            nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
+            nix-${{ runner.os }}-${{ runner.arch }}-
+          save: false
+
+      - name: assert the restored cache is this run's warmed cache
+        env:
+          EXPECTED: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          RESTORED: ${{ steps.cache.outputs.restored-key }}
+        run: |
+          set -euo pipefail
+          if [ "$RESTORED" != "$EXPECTED" ]; then
+            echo "restored cache key '$RESTORED', expected '$EXPECTED'" >&2
+            exit 1
+          fi
+
+      - name: verify the dependency and package store paths without building
+        run: scripts/verify-nix-artifacts.sh "${{ matrix.system }}"

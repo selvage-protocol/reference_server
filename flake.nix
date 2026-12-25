@@ -61,19 +61,25 @@
           # `cleanCargoSource`, which copies only `.rs` and `.toml` files, so the vendored
           # bounds are handed in the same way rather than read from a path that is not there.
           #
-          # `doCheck = false` on the package was the alternative, leaving `checks.nextest` as
-          # the only test gate. It is cheaper — `nix run` would not wait on the suite, and this
-          # line invalidates `cargoArtifacts` — but it answers a missing input by not testing.
+          # `doCheck` stays off the shared args: `checks.nextest` inherits them, and it is the
+          # test gate. The dependency and package derivations below turn it off themselves so
+          # a cold release builds and installs without compiling or running the suite twice.
           SELVAGE_VECTORS = ./vectors;
           SELVAGE_LIMITS = ./crates/harness/tests/limits.json;
         };
 
-        cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+        cargoArtifacts = craneLib.buildDepsOnly (
+          commonArgs
+          // {
+            doCheck = false;
+          }
+        );
 
         package = craneLib.buildPackage (
           commonArgs
           // {
             inherit cargoArtifacts;
+            doCheck = false;
           }
         );
 
@@ -188,6 +194,9 @@
       in {
         formatter = pkgs.alejandra;
         packages.default = package;
+        # Built and pinned on the default branch so a release or pull request restores the
+        # compiled dependency tree instead of deriving it again from cold.
+        packages.deps = cargoArtifacts;
         packages.image = image;
         # skopeo inspects the image in the smoke without a daemon. A package
         # (run by direct path after `nix build`), not a devShell command:
@@ -241,7 +250,6 @@
             inherit src;
           };
 
-
           # The guard around a workflow's `dry_run` input: a plan step prints what a
           # real run would do, and every step after it has to be excluded from a dry
           # run. `actionlint` lints those
@@ -256,6 +264,22 @@
               ];
             } ''
               python3 -B ${./scripts/check_dry_run_gating.py} ${./.github/workflows}
+              touch $out
+            '';
+
+          # The guard around the Nix store cache: the workflows that restore and save it share
+          # one architecture-qualified key shape whose restore prefix matches the saved keys,
+          # saves carry a per-run key so they can update the cache, and only builds that
+          # verified both the dependency and package store paths save it. It also pins
+          # `doCheck = false` off the shared args and onto the two derivations that need it,
+          # leaving `checks.nextest` as the test gate.
+          cache-config =
+            pkgs.runCommand "cache-config" {
+              nativeBuildInputs = [
+                (pkgs.python3.withPackages (ps: [ps.pyyaml]))
+              ];
+            } ''
+              python3 -B ${./scripts/check_cache_config.py} ${./.github/workflows} ${./flake.nix}
               touch $out
             '';
         };
